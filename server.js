@@ -51,9 +51,18 @@ app.post('/api/auth/mfa/enroll', async (req, res) => {
   const userClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
   await userClient.auth.setSession({ access_token, refresh_token });
 
+  // Clean up any stale unverified TOTP factors so enrollment never conflicts
+  const { data: existingFactors } = await userClient.auth.mfa.listFactors();
+  const unverified = (existingFactors?.all || existingFactors?.totp || []).filter(
+    f => f.status === 'unverified'
+  );
+  for (const factor of unverified) {
+    await userClient.auth.mfa.unenroll({ factorId: factor.id });
+  }
+
   const { data, error } = await userClient.auth.mfa.enroll({
     factorType: 'totp',
-    friendlyName: 'SCANKOTO Authenticator'
+    friendlyName: `SCANKOTO-${Date.now()}`
   });
   if (error) return res.status(400).json({ error: error.message });
   res.json({ factorId: data.id, qr_code: data.totp.qr_code, secret: data.totp.secret });
@@ -98,14 +107,12 @@ app.get('/api/roster/:event_id', async (req, res) => {
 app.post('/api/events', async (req, res) => {
   const { event_id, event_name, description, event_date, min_duration_minutes, roster } = req.body;
 
-  // Insert core fields (and optional metadata if columns exist)
   const payload = { event_id, event_name, min_duration_minutes, is_locked: false };
   if (description) payload.description = description;
   if (event_date) payload.event_date = event_date;
 
   let { error: eventErr } = await supabase.from('events').insert([payload]);
   if (eventErr && (description || event_date)) {
-    // Fallback if optional columns were not yet added in SQL
     const retry = await supabase
       .from('events')
       .insert([{ event_id, event_name, min_duration_minutes, is_locked: false }]);
