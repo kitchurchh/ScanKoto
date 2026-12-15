@@ -7,10 +7,11 @@ let currentRoster = [];
 let currentLogs = [];
 let currentAnomalies = [];
 let cooldown = {};
+let activeEventId = null;
 
 const QUEUE_KEY = 'scankoto_offline_queue';
 const ROSTER_CACHE_KEY = 'scankoto_roster_cache';
-const SCAN_COOLDOWN_MS = 15000;
+const SCAN_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute scanning cooldown per video
 const CHUNK_SIZE = 50;
 const CSU_ID_REGEX = /^2\d{2}-\d{5,6}$/;
 
@@ -49,7 +50,7 @@ function formatManilaTime(isoStr) {
   });
 }
 
-// --- NETWORK STATUS ---
+// --- NETWORK STATUS & RE-SYNC ---
 window.addEventListener('online', () => {
   updateNetBadge();
   syncOfflineQueue();
@@ -57,15 +58,13 @@ window.addEventListener('online', () => {
 window.addEventListener('offline', updateNetBadge);
 
 function updateNetBadge() {
-  const badge = document.getElementById('net-status');
-  if (!badge) return;
-  if (navigator.onLine) {
-    badge.textContent = 'ONLINE';
-    badge.className = 'net-online';
-  } else {
-    badge.textContent = 'OFFLINE (LOCAL QUEUE)';
-    badge.className = 'net-offline';
-  }
+  const isOnline = navigator.onLine;
+  ['net-status', 'committee-net-status'].forEach(id => {
+    const badge = document.getElementById(id);
+    if (!badge) return;
+    badge.textContent = isOnline ? 'ONLINE' : 'OFFLINE (LOCAL QUEUE)';
+    badge.className = isOnline ? 'net-online' : 'net-offline';
+  });
   updateQueueUI();
 }
 
@@ -74,8 +73,11 @@ function getOfflineQueue() {
 }
 
 function updateQueueUI() {
-  const el = document.getElementById('queue-count');
-  if (el) el.textContent = `Offline Queue: ${getOfflineQueue().length} pending scans`;
+  const count = getOfflineQueue().length;
+  ['queue-count', 'committee-queue-count'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = `Offline Queue: ${count} pending scans`;
+  });
 }
 
 // --- SIGN IN / CREATE ACCOUNT + MANDATORY AAL2 TOTP 2FA ---
@@ -93,7 +95,7 @@ function setAuthMode(mode) {
     ? 'Create Account'
     : 'SCANKOTO Console';
   document.getElementById('auth-subtext').textContent = isSignup
-    ? 'Register an operator account (TOTP 2FA required next)'
+    ? 'Register an operator account (Authenticator 2FA required next)'
     : 'Authenticate to manage attendance sessions';
 
   document.getElementById('min-chars-hint').classList.toggle('hidden', !isSignup);
@@ -110,8 +112,14 @@ function setAuthMode(mode) {
 function checkSession() {
   const params = new URLSearchParams(window.location.search);
   const portalEvent = params.get('portal');
+  const scannerEvent = params.get('scanner');
+
   if (portalEvent) {
     openPublicPortal(portalEvent);
+    return;
+  }
+  if (scannerEvent) {
+    openCommitteeScanner(scannerEvent);
     return;
   }
 
@@ -120,10 +128,11 @@ function checkSession() {
     document.getElementById('login-screen').classList.add('hidden');
     document.getElementById('totp-screen').classList.add('hidden');
     document.getElementById('public-portal-screen').classList.add('hidden');
+    document.getElementById('committee-scanner-screen').classList.add('hidden');
     document.getElementById('main-app').classList.remove('hidden');
     document.getElementById('logged-officer-label').textContent = `Operator: ${officer}`;
     updateNetBadge();
-    loadEvents();
+    loadEvents().then(() => syncOfflineQueue());
   }
 }
 
@@ -164,7 +173,7 @@ async function handleAuthSubmit(e) {
     }
 
     if (!data.session) {
-      msgEl.textContent = 'Account created! Check your email to confirm, then Sign In to setup 2FA.';
+      msgEl.textContent = 'Account created! Check your email to verify, then Sign In to setup 2FA.';
       msgEl.className = 'auth-msg success';
       msgEl.classList.remove('hidden');
       setAuthMode('signin');
@@ -173,12 +182,10 @@ async function handleAuthSubmit(e) {
 
     pendingSession = { email: data.user?.email || email, session: data.session };
 
-    // If user already enrolled TOTP on Sign In -> ask 6-digit Authenticator Code immediately
     if (authMode === 'signin' && data.requiresMfaVerify && data.factorId) {
       enrolledFactorId = data.factorId;
       showTotpChallengeScreen();
     } else {
-      // First-time Create Account OR Sign In without TOTP enrolled yet -> force TOTP QR setup
       await startTOTPEnrollment();
     }
   } catch {
@@ -197,7 +204,7 @@ function showTotpChallengeScreen() {
   document.getElementById('totp-enroll-wrapper').classList.add('hidden');
   document.getElementById('totp-badge').textContent = 'AAL2 SECURITY CHALLENGE // STEP 2 OF 2';
   document.getElementById('totp-heading').textContent = 'Two-Factor Authentication';
-  document.getElementById('totp-subtext').textContent = 'Enter the 6-digit code from your Authenticator app';
+  document.getElementById('totp-subtext').textContent = 'Enter the 6-digit code from Microsoft / Google Authenticator';
   document.getElementById('totp-verify-btn').textContent = 'Verify & Enter Console';
   document.getElementById('totp-msg').classList.add('hidden');
   document.getElementById('totp-code').value = '';
@@ -209,8 +216,8 @@ async function startTOTPEnrollment() {
   document.getElementById('totp-screen').classList.remove('hidden');
   document.getElementById('totp-enroll-wrapper').classList.remove('hidden');
   document.getElementById('totp-badge').textContent = 'OPERATOR REGISTRATION // STEP 2 OF 2';
-  document.getElementById('totp-heading').textContent = 'Setup TOTP 2FA';
-  document.getElementById('totp-subtext').textContent = 'Scan QR code with Google Authenticator or Authy, then enter the 6-digit code';
+  document.getElementById('totp-heading').textContent = 'Setup Authenticator 2FA';
+  document.getElementById('totp-subtext').textContent = 'Scan QR code with Microsoft or Google Authenticator, then enter the 6-digit code';
   document.getElementById('totp-verify-btn').textContent = 'Verify & Complete Setup';
   document.getElementById('totp-msg').classList.add('hidden');
   document.getElementById('totp-code').value = '';
@@ -247,7 +254,7 @@ async function handleVerifyTOTP(e) {
   msgEl.classList.add('hidden');
 
   if (!enrolledFactorId || !pendingSession) {
-    msgEl.textContent = 'TOTP factor not initialized. Please try signing in again.';
+    msgEl.textContent = 'Authenticator factor not initialized. Please sign in again.';
     msgEl.classList.remove('hidden');
     return;
   }
@@ -296,7 +303,52 @@ function handleOfficerLogout() {
   location.reload();
 }
 
-// --- SCR-07: PRIVACY-SCOPED STUDENT LOOKUP PORTAL ---
+// --- SHARED COMMITTEE SCANNER LINK (?scanner=EVENT_ID) ---
+async function openCommitteeScanner(eventId) {
+  activeEventId = eventId;
+  document.getElementById('login-screen').classList.add('hidden');
+  document.getElementById('main-app').classList.add('hidden');
+  document.getElementById('committee-scanner-screen').classList.remove('hidden');
+  updateNetBadge();
+
+  try {
+    const [eventsRes, rosterRes] = await Promise.all([
+      fetch('/api/events'),
+      fetch(`/api/roster/${eventId}`)
+    ]);
+    allEvents = await eventsRes.json();
+    currentRoster = await rosterRes.json();
+    const cache = JSON.parse(localStorage.getItem(ROSTER_CACHE_KEY) || '{}');
+    cache[eventId] = currentRoster;
+    localStorage.setItem(ROSTER_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    const cache = JSON.parse(localStorage.getItem(ROSTER_CACHE_KEY) || '{}');
+    currentRoster = cache[eventId] || [];
+  }
+
+  const evt = allEvents.find(e => e.event_id === eventId);
+  document.getElementById('committee-event-title').textContent = evt ? evt.event_name : `Session: ${eventId}`;
+  const isLocked = evt?.is_locked;
+  document.getElementById('committee-event-status').textContent = isLocked
+    ? 'Status: LOCKED / ARCHIVED'
+    : `Status: ACTIVE · Required Duration: ${evt?.min_duration_minutes || 0} mins · 5-Min Cooldown`;
+
+  if (isLocked) {
+    document.getElementById('committee-locked-banner').classList.remove('hidden');
+    document.getElementById('committee-scanner-controls').classList.add('hidden');
+  }
+}
+
+function copyCommitteeScannerLink() {
+  const eventId = activeEventId || document.getElementById('event-select').value;
+  if (!eventId) return alert('Select an event first!');
+  const link = `${window.location.origin}/?scanner=${encodeURIComponent(eventId)}`;
+  navigator.clipboard.writeText(link)
+    .then(() => alert(`Committee Field Scanner link copied!\n${link}`))
+    .catch(() => prompt('Copy this Committee Scanner link:', link));
+}
+
+// --- SCR-07: STUDENT VERIFICATION PORTAL ---
 async function openPublicPortal(preselectedEventId = null) {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('main-app').classList.add('hidden');
@@ -311,11 +363,11 @@ async function openPublicPortal(preselectedEventId = null) {
 }
 
 function copyStudentPortalLink() {
-  const eventId = document.getElementById('event-select').value;
+  const eventId = activeEventId || document.getElementById('event-select').value;
   if (!eventId) return alert('Select an event first!');
   const link = `${window.location.origin}/?portal=${encodeURIComponent(eventId)}`;
   navigator.clipboard.writeText(link)
-    .then(() => alert(`Student Self-Lookup Portal link copied!\n${link}`))
+    .then(() => alert(`Student Verification Portal link copied!\n${link}`))
     .catch(() => prompt('Copy this Student Portal link:', link));
 }
 
@@ -379,6 +431,36 @@ function switchTab(tab) {
   if (tab === 'dashboard') loadLogs();
 }
 
+// --- CREATE SESSION PRESETS & CSV TEMPLATE ---
+function setDurationPreset(mins, btnEl) {
+  document.getElementById('min-mins').value = mins;
+  document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+  if (btnEl) btnEl.classList.add('active');
+  updateDurationPreview(mins);
+}
+
+function updateDurationPreview(val) {
+  const mins = Math.max(0, parseInt(val, 10) || 0);
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  document.getElementById('rendered-time-preview').textContent =
+    `REQUIRED: ${mins} MINS (${hrs} HR ${rem} MINS)`;
+}
+
+function downloadCSVTemplate() {
+  const csvContent =
+    'student_id,full_name,program,year_level\n' +
+    '231-001012,Juan Dela Cruz,BS Information Systems,3\n' +
+    '231-001045,Maria Clara Santos,BS Computer Science,2\n';
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'SCANKOTO_Roster_Template.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 // --- EVENTS, ROSTER PRE-CACHING & ARCHIVING ---
 async function loadEvents() {
   const res = await fetch('/api/events');
@@ -397,12 +479,14 @@ function renderManageEventsTable() {
   tbody.innerHTML = allEvents.length
     ? allEvents.map(ev => `
       <tr>
-        <td><strong>${ev.event_name}</strong><br/><small style="color:#64748b">${ev.event_id}</small></td>
-        <td>${ev.min_duration_minutes} mins</td>
+        <td><strong>${ev.event_name}</strong><br/><small style="color:#64748b">${ev.description || ev.event_id}</small></td>
+        <td>${ev.event_date ? formatManilaTime(ev.event_date) + ' · ' : ''}${ev.min_duration_minutes} mins</td>
         <td>${ev.is_locked ? 'Archived / Locked' : 'Active'}</td>
-        <td>
+        <td style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn-xs" onclick="copyLinkByEvent('${ev.event_id}', 'scanner')">Scanner Link</button>
+          <button class="btn-xs" onclick="copyLinkByEvent('${ev.event_id}', 'portal')">Student Portal</button>
           <button class="btn-xs" onclick="toggleEventLockById('${ev.event_id}', ${!ev.is_locked})">
-            ${ev.is_locked ? 'Unlock' : 'Lock & Archive'}
+            ${ev.is_locked ? 'Unlock' : 'Stop & Lock'}
           </button>
         </td>
       </tr>
@@ -410,8 +494,15 @@ function renderManageEventsTable() {
     : '<tr><td colspan="4">No events created yet.</td></tr>';
 }
 
+function copyLinkByEvent(eventId, mode) {
+  const link = `${window.location.origin}/?${mode}=${encodeURIComponent(eventId)}`;
+  navigator.clipboard.writeText(link)
+    .then(() => alert(`Copied ${mode === 'scanner' ? 'Committee Scanner' : 'Student Portal'} link!\n${link}`))
+    .catch(() => prompt('Copy link:', link));
+}
+
 async function downloadOfflineData() {
-  const eventId = document.getElementById('event-select').value;
+  const eventId = activeEventId || document.getElementById('event-select')?.value;
   if (!eventId) return alert('Select an event first!');
   try {
     const res = await fetch(`/api/roster/${eventId}`);
@@ -428,11 +519,12 @@ async function downloadOfflineData() {
 async function onEventChange() {
   const eventId = document.getElementById('event-select').value;
   if (!eventId) return;
+  activeEventId = eventId;
 
   const evt = allEvents.find(e => e.event_id === eventId);
   const lockBtn = document.getElementById('btn-lock');
   if (lockBtn && evt) {
-    lockBtn.textContent = evt.is_locked ? 'Unlock Event' : 'Lock Event';
+    lockBtn.textContent = evt.is_locked ? 'Unlock Event' : 'Stop & Lock Event';
   }
 
   try {
@@ -468,6 +560,8 @@ async function toggleEventLockById(eventId, nextState) {
 async function handleCreateEvent(e) {
   e.preventDefault();
   const name = document.getElementById('event-name').value.trim();
+  const description = document.getElementById('event-desc').value.trim();
+  const eventDate = document.getElementById('event-date').value;
   const minMins = parseInt(document.getElementById('min-mins').value, 10) || 0;
   const file = document.getElementById('csv-file').files[0];
 
@@ -492,16 +586,24 @@ async function handleCreateEvent(e) {
   const res = await fetch('/api/events', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ event_id, event_name: name, min_duration_minutes: minMins, roster })
+    body: JSON.stringify({
+      event_id,
+      event_name: name,
+      description,
+      event_date: eventDate ? new Date(eventDate).toISOString() : null,
+      min_duration_minutes: minMins,
+      roster
+    })
   });
 
   if (res.ok) {
-    alert('Event saved & roster pre-cached!');
+    alert('Session launched & roster pre-cached!');
     e.target.reset();
+    updateDurationPreview(60);
     await loadEvents();
     switchTab('dashboard');
   } else {
-    alert('Error saving event.');
+    alert('Error launching session.');
   }
 }
 
@@ -509,7 +611,7 @@ async function loadLogs() {
   const eventId = document.getElementById('event-select').value;
   const tbody = document.getElementById('logs-table');
   if (!eventId) {
-    tbody.innerHTML = '<tr><td colspan="7">Create an event first.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7">Create a session first.</td></tr>';
     return;
   }
 
@@ -594,9 +696,10 @@ function levenshtein(a, b) {
   return m[a.length][b.length];
 }
 
-function checkFuzzyMatch(val) {
+function checkFuzzyMatch(val, boxId = 'fuzzy-suggestion', inputId = 'manual-id') {
   const input = val.trim();
-  const box = document.getElementById('fuzzy-suggestion');
+  const box = document.getElementById(boxId);
+  if (!box) return;
   if (input.length < 4 || !currentRoster.length) {
     box.classList.add('hidden');
     return;
@@ -620,34 +723,42 @@ function checkFuzzyMatch(val) {
   }
 
   if (best) {
-    box.innerHTML = `Did you mean <a href="#" onclick="applySuggestion('${best.student_id}'); return false;"><strong>${best.student_id}</strong> (${best.full_name})</a>?`;
+    box.innerHTML = `Did you mean <a href="#" onclick="applySuggestion('${best.student_id}', '${inputId}', '${boxId}'); return false;"><strong>${best.student_id}</strong> (${best.full_name})</a>?`;
     box.classList.remove('hidden');
   } else {
     box.classList.add('hidden');
   }
 }
 
-function applySuggestion(id) {
-  document.getElementById('manual-id').value = id;
-  checkFuzzyMatch(id);
+function applySuggestion(id, inputId, boxId) {
+  document.getElementById(inputId).value = id;
+  checkFuzzyMatch(id, boxId, inputId);
 }
 
-// --- QR SCANNER, 15S COOLDOWN & CHUNKED OFFLINE SYNC ---
-async function submitScan(rawId) {
+// --- QR SCANNER, 5-MIN COOLDOWN & CHUNKED OFFLINE SYNC ---
+async function submitScan(rawId, resultBoxId = 'scan-result') {
   const studentId = rawId.trim();
-  const eventId = document.getElementById('event-select').value;
-  if (!eventId || !studentId) return alert('Select or create an event first!');
+  const eventId = activeEventId || document.getElementById('event-select')?.value;
+  if (!eventId || !studentId) return alert('Select or create a session first!');
+
+  const evt = allEvents.find(e => e.event_id === eventId);
+  if (evt?.is_locked) {
+    playBeep('warn');
+    showScanBox('SESSION LOCKED', studentId, 'Scanning link is locked by the organizer.', 'warn', resultBoxId);
+    return;
+  }
 
   if (!CSU_ID_REGEX.test(studentId)) {
     playBeep('warn');
-    showScanBox('INVALID QR FORMAT', studentId, 'Must match 2XX-XXXXX or 2XX-XXXXXX format.', 'warn');
+    showScanBox('INVALID QR FORMAT', studentId, 'Must match 2XX-XXXXX or 2XX-XXXXXX format.', 'warn', resultBoxId);
     return;
   }
 
   const now = Date.now();
   if (cooldown[studentId] && now - cooldown[studentId] < SCAN_COOLDOWN_MS) {
+    const secsLeft = Math.ceil((SCAN_COOLDOWN_MS - (now - cooldown[studentId])) / 1000);
     playBeep('warn');
-    showScanBox('THROTTLED (15s Cooldown)', studentId, 'Duplicate scan rejected.', 'warn');
+    showScanBox('5-MIN COOLDOWN ACTIVE', studentId, `Wait ${secsLeft}s before scanning again for Check-Out.`, 'warn', resultBoxId);
     return;
   }
   cooldown[studentId] = now;
@@ -655,7 +766,7 @@ async function submitScan(rawId) {
   const payload = { event_id: eventId, student_id: studentId, scanned_at: new Date(now).toISOString() };
 
   if (!navigator.onLine) {
-    queueScanOffline(payload);
+    queueScanOffline(payload, resultBoxId);
     return;
   }
 
@@ -668,13 +779,13 @@ async function submitScan(rawId) {
     const data = await res.json();
     const tone = data.tone || (res.ok ? 'ok' : 'warn');
     playBeep(tone);
-    showScanBox(data.action, `${data.student_id} (${data.studentName})`, data.status, tone);
+    showScanBox(data.action, `${data.student_id} (${data.studentName})`, data.status, tone, resultBoxId);
   } catch {
-    queueScanOffline(payload);
+    queueScanOffline(payload, resultBoxId);
   }
 }
 
-function queueScanOffline(payload) {
+function queueScanOffline(payload, resultBoxId = 'scan-result') {
   const q = getOfflineQueue();
   q.push(payload);
   localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
@@ -685,7 +796,8 @@ function queueScanOffline(payload) {
     'QUEUED OFFLINE',
     `${payload.student_id} (${match ? match.full_name : 'Unregistered'})`,
     'Saved locally. Will auto-sync in 50-record batches when online.',
-    'warn'
+    'warn',
+    resultBoxId
   );
 }
 
@@ -714,31 +826,34 @@ async function syncOfflineQueue() {
 
   localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
   updateQueueUI();
-  loadLogs();
+  if (document.getElementById('event-select')?.value) loadLogs();
 }
 
-function showScanBox(title, subtitle, status, tone = 'ok') {
-  const box = document.getElementById('scan-result');
+function showScanBox(title, subtitle, status, tone = 'ok', boxId = 'scan-result') {
+  const box = document.getElementById(boxId);
+  if (!box) return;
   box.className = tone === 'warn' ? 'result-box warn' : 'result-box';
   box.classList.remove('hidden');
   box.innerHTML = `<strong>${title}</strong><br/>${subtitle}<br/>Status: <b>${status}</b>`;
 }
 
-function handleManualInput(e) {
+function handleManualInput(e, inputId = 'manual-id', fuzzyId = 'fuzzy-suggestion', resultBoxId = 'scan-result') {
   e.preventDefault();
-  const input = document.getElementById('manual-id');
-  submitScan(input.value);
+  const input = document.getElementById(inputId);
+  submitScan(input.value, resultBoxId);
   input.value = '';
-  document.getElementById('fuzzy-suggestion').classList.add('hidden');
+  const fuzzy = document.getElementById(fuzzyId);
+  if (fuzzy) fuzzy.classList.add('hidden');
 }
 
-function startScanner() {
+function startScanner(elementId = 'reader') {
   if (qrScanner) return;
-  qrScanner = new Html5Qrcode("reader");
+  const resultBoxId = elementId === 'committee-reader' ? 'committee-scan-result' : 'scan-result';
+  qrScanner = new Html5Qrcode(elementId);
   qrScanner.start(
     { facingMode: "environment" },
     { fps: 10, qrbox: 220 },
-    (text) => submitScan(text),
+    (text) => submitScan(text, resultBoxId),
     () => {}
   ).catch(err => alert('Camera error: ' + err));
 }

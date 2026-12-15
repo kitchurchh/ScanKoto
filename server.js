@@ -14,13 +14,12 @@ const supabase = createClient(
   process.env.SUPABASE_ANON_KEY
 );
 
-// --- AUTH: SIGN IN (CHECKS TOTP FACTORS), CREATE ACCOUNT & TOTP 2FA ---
+// --- AUTH: SIGN IN, CREATE ACCOUNT & MANDATORY TOTP 2FA ---
 app.post('/api/auth/signin', async (req, res) => {
   const { email, password } = req.body;
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) return res.status(400).json({ error: error.message });
 
-  // Check if user already has an enrolled verified TOTP factor
   const userClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
   await userClient.auth.setSession({
     access_token: data.session.access_token,
@@ -97,10 +96,21 @@ app.get('/api/roster/:event_id', async (req, res) => {
 });
 
 app.post('/api/events', async (req, res) => {
-  const { event_id, event_name, min_duration_minutes, roster } = req.body;
-  const { error: eventErr } = await supabase
-    .from('events')
-    .insert([{ event_id, event_name, min_duration_minutes, is_locked: false }]);
+  const { event_id, event_name, description, event_date, min_duration_minutes, roster } = req.body;
+
+  // Insert core fields (and optional metadata if columns exist)
+  const payload = { event_id, event_name, min_duration_minutes, is_locked: false };
+  if (description) payload.description = description;
+  if (event_date) payload.event_date = event_date;
+
+  let { error: eventErr } = await supabase.from('events').insert([payload]);
+  if (eventErr && (description || event_date)) {
+    // Fallback if optional columns were not yet added in SQL
+    const retry = await supabase
+      .from('events')
+      .insert([{ event_id, event_name, min_duration_minutes, is_locked: false }]);
+    eventErr = retry.error;
+  }
   if (eventErr) return res.status(400).json({ error: eventErr.message });
 
   if (roster && roster.length > 0) {
@@ -135,11 +145,11 @@ app.post('/api/scan', async (req, res) => {
   if (!event) return res.status(404).json({ error: 'Event not found' });
   if (event.is_locked) {
     return res.status(403).json({
-      action: 'LOCKED',
+      action: 'SESSION LOCKED',
       tone: 'warn',
       student_id,
       studentName: student ? student.full_name : 'Unknown',
-      status: 'Event Locked / Archived'
+      status: 'Event & Scanner Link Locked by Organizer'
     });
   }
 

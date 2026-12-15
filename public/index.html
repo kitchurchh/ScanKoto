@@ -42,7 +42,7 @@
 
       <form onsubmit="handleAuthSubmit(event)">
         <label>Email</label>
-        <input type="email" id="login-email" placeholder="officer@csu.edu.ph" required />
+        <input type="email" id="login-email" placeholder="officer@carsu.edu.ph" required />
 
         <div class="label-row">
           <label>Password</label>
@@ -62,7 +62,7 @@
     </div>
   </div>
 
-  <!-- STEP 2 OF 2: MANDATORY TOTP 2FA ENROLLMENT / CHALLENGE -->
+  <!-- STEP 2 OF 2: MANDATORY AUTHENTICATOR APP 2FA VERIFICATION -->
   <div id="totp-screen" class="login-wrapper hidden">
     <div class="login-card">
       <span class="corner tl"></span>
@@ -83,7 +83,7 @@
 
       <span id="totp-badge" class="badge-mono">AAL2 SECURITY VERIFICATION // STEP 2 OF 2</span>
       <h2 id="totp-heading">Authenticator Verification</h2>
-      <p id="totp-subtext" class="subtext">Enter the 6-digit code from your Authenticator app</p>
+      <p id="totp-subtext" class="subtext">Enter the 6-digit code from Microsoft / Google Authenticator</p>
 
       <div id="totp-enroll-wrapper" class="hidden">
         <div id="totp-qr-container" class="qr-enroll-box"></div>
@@ -105,7 +105,53 @@
     </div>
   </div>
 
-  <!-- SCR-07: PRIVACY-SCOPED STUDENT LOOKUP PORTAL (DIRECT LINK ?portal=EVENT_ID) -->
+  <!-- COMMITTEE SHARED FIELD SCANNER LINK (?scanner=EVENT_ID) -->
+  <div id="committee-scanner-screen" class="container hidden">
+    <div class="card center">
+      <div class="row-between" style="text-align:left;">
+        <div>
+          <span class="badge-mono">COMMITTEE FIELD TERMINAL · OFFLINE-CAPABLE</span>
+          <h2 id="committee-event-title">Loading Event...</h2>
+          <p class="subtext" id="committee-event-status">Checking session state...</p>
+        </div>
+        <div>
+          <span id="committee-net-status" class="net-online">ONLINE</span>
+        </div>
+      </div>
+
+      <div class="sync-bar">
+        <span id="committee-queue-count">Offline Queue: 0 pending scans</span>
+        <div style="display:flex; gap:6px;">
+          <button type="button" onclick="downloadOfflineData()" class="btn-xs">Download Offline Data</button>
+          <button type="button" onclick="syncOfflineQueue()" class="btn-xs">Sync Now</button>
+        </div>
+      </div>
+
+      <div id="committee-locked-banner" class="result-box warn hidden">
+        <strong>SESSION LOCKED BY ORGANIZER</strong><br/>
+        Scanning is closed for this event. You may return to the console or sync any remaining records.
+      </div>
+
+      <div id="committee-scanner-controls">
+        <div id="committee-reader" style="width:100%; max-width:340px; margin:16px auto;"></div>
+        <div class="btn-group">
+          <button onclick="startScanner('committee-reader')" class="btn-green">Start Camera</button>
+          <button onclick="stopScanner()" class="btn-gray">Stop Camera</button>
+        </div>
+
+        <form onsubmit="handleManualInput(event, 'committee-manual-id', 'committee-fuzzy', 'committee-scan-result')" class="manual-box">
+          <input type="text" id="committee-manual-id" oninput="checkFuzzyMatch(this.value, 'committee-fuzzy', 'committee-manual-id')"
+            placeholder="Manual ID (e.g. 231-001012)" required />
+          <button type="submit" class="btn-dark">Log ID</button>
+        </form>
+        <div id="committee-fuzzy" class="fuzzy-box hidden"></div>
+      </div>
+
+      <div id="committee-scan-result" class="result-box hidden"></div>
+    </div>
+  </div>
+
+  <!-- SCR-07: STUDENT VERIFICATION PORTAL (?portal=EVENT_ID) -->
   <div id="public-portal-screen" class="login-wrapper hidden">
     <div class="login-card">
       <span class="corner tl"></span>
@@ -113,9 +159,9 @@
       <span class="corner bl"></span>
       <span class="corner br"></span>
 
-      <span class="badge-mono">RA 10173 PRIVACY-SCOPED LOOKUP</span>
+      <span class="badge-mono">STUDENT VERIFICATION PORTAL</span>
       <h2>Student Lookup</h2>
-      <p class="subtext">Verify your check-in/out timestamps and clearance status</p>
+      <p class="subtext">Check your attendance records and monitor your rendered time</p>
       <form onsubmit="lookupStudentStatus(event)">
         <label>Select Event</label>
         <select id="portal-event-select" required></select>
@@ -144,7 +190,7 @@
       <nav>
         <button onclick="switchTab('dashboard')" class="active" id="btn-dashboard">Dashboard</button>
         <button onclick="switchTab('events')" id="btn-events">Manage Events</button>
-        <button onclick="switchTab('create')" id="btn-create">+ Create Event</button>
+        <button onclick="switchTab('create')" id="btn-create">+ Create Session</button>
         <button onclick="switchTab('scanner')" id="btn-scanner">QR Scanner</button>
         <button onclick="handleOfficerLogout()" class="btn-logout">Sign Out</button>
       </nav>
@@ -160,9 +206,10 @@
           </div>
           <div class="controls">
             <select id="event-select" onchange="onEventChange()"></select>
-            <button onclick="copyStudentPortalLink()" class="btn-gray">Copy Portal Link</button>
-            <button onclick="toggleEventLock()" id="btn-lock" class="btn-gray">Lock Event</button>
-            <button onclick="exportLCOExcel()" class="btn-dark">Export LCO XLSX</button>
+            <button onclick="copyCommitteeScannerLink()" class="btn-gray">Copy Scanner Link</button>
+            <button onclick="copyStudentPortalLink()" class="btn-gray">Copy Student Portal</button>
+            <button onclick="toggleEventLock()" id="btn-lock" class="btn-gray">Stop & Lock Event</button>
+            <button onclick="exportLCOExcel()" class="btn-dark">Export XLSX</button>
           </div>
         </div>
 
@@ -217,15 +264,15 @@
       <!-- SCR-04 & SCR-05: MANAGE & ARCHIVED EVENTS -->
       <section id="tab-events" class="card hidden">
         <h2>Event Lifecycle & Archiving</h2>
-        <p class="subtext">Manage active attendance sessions and locked/archived events</p>
+        <p class="subtext">Manage active attendance sessions, share scanner links, or lock/archive events</p>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>Event Title</th>
-                <th>Min Duration</th>
+                <th>Schedule & Required Time</th>
                 <th>State</th>
-                <th>Action</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="events-manage-table"></tbody>
@@ -233,27 +280,49 @@
         </div>
       </section>
 
-      <!-- SCR-03: CREATE EVENT -->
+      <!-- SCR-03: CREATE SESSION (WITH PRESETS, CUSTOM INPUT & CSV TEMPLATE DOWNLOAD) -->
       <section id="tab-create" class="card hidden">
-        <h2>Initialize Event Session</h2>
-        <p class="subtext">Configure minimum required duration and pre-cache segregated student CSV roster</p>
+        <h2>Create Session</h2>
+        <p class="subtext">Configure event details, schedule, required rendered time, and upload student CSV roster</p>
         <form onsubmit="handleCreateEvent(event)">
-          <label>Event Title</label>
+          <label>Event Name</label>
           <input type="text" id="event-name" placeholder="e.g. CSC 106 General Assembly" required />
 
-          <label>Minimum Required Duration (Minutes)</label>
-          <input type="number" id="min-mins" value="60" min="0" required />
+          <label>Event Details / Description</label>
+          <input type="text" id="event-desc" placeholder="e.g. CCIS Auditorium · Mandatory Student Attendance" />
 
-          <label>Student Masterlist (.csv — student_id, full_name, program, year_level)</label>
+          <label>Event Schedule (Date & Time)</label>
+          <input type="datetime-local" id="event-date" required />
+
+          <div class="label-row">
+            <label>Required Rendered Time (Minutes)</label>
+            <span id="rendered-time-preview" class="badge-mono" style="margin-bottom:0;">REQUIRED: 60 MINS (1 HR 0 MINS)</span>
+          </div>
+
+          <div class="preset-row">
+            <button type="button" class="preset-btn" onclick="setDurationPreset(30, this)">30 mins</button>
+            <button type="button" class="preset-btn active" onclick="setDurationPreset(60, this)">1 hr (60m)</button>
+            <button type="button" class="preset-btn" onclick="setDurationPreset(120, this)">2 hrs (120m)</button>
+            <button type="button" class="preset-btn" onclick="setDurationPreset(180, this)">3 hrs (180m)</button>
+            <button type="button" class="preset-btn" onclick="setDurationPreset(240, this)">4 hrs (240m)</button>
+          </div>
+          <input type="number" id="min-mins" value="60" min="0" oninput="updateDurationPreview(this.value)" placeholder="Custom minutes" required />
+
+          <div class="label-row">
+            <label>Student Records (.csv)</label>
+            <button type="button" onclick="downloadCSVTemplate()" class="link-btn" style="font-size:12px;">
+              ⬇ Download CSV Template
+            </button>
+          </div>
           <input type="file" id="csv-file" accept=".csv" required />
 
-          <button type="submit" class="btn-continue">Save Event & Pre-Cache Roster</button>
+          <button type="submit" class="btn-continue">Launch Session</button>
         </form>
       </section>
 
       <!-- SCR-06: FIELD QR SCANNER -->
       <section id="tab-scanner" class="card hidden center">
-        <span class="badge-mono">OPTICAL & OFFLINE FIELD TERMINAL</span>
+        <span class="badge-mono">OPTICAL & OFFLINE FIELD TERMINAL (5-MIN COOLDOWN)</span>
         <h2 id="scanner-event-label">Field QR Scanner</h2>
 
         <div id="sync-banner" class="sync-bar">
@@ -266,12 +335,12 @@
 
         <div id="reader"></div>
         <div class="btn-group">
-          <button onclick="startScanner()" class="btn-green">Start Camera</button>
+          <button onclick="startScanner('reader')" class="btn-green">Start Camera</button>
           <button onclick="stopScanner()" class="btn-gray">Stop Camera</button>
         </div>
 
-        <form onsubmit="handleManualInput(event)" class="manual-box">
-          <input type="text" id="manual-id" oninput="checkFuzzyMatch(this.value)"
+        <form onsubmit="handleManualInput(event, 'manual-id', 'fuzzy-suggestion', 'scan-result')" class="manual-box">
+          <input type="text" id="manual-id" oninput="checkFuzzyMatch(this.value, 'fuzzy-suggestion', 'manual-id')"
             placeholder="Manual ID (e.g. 231-001012)" required />
           <button type="submit" class="btn-dark">Log ID</button>
         </form>
