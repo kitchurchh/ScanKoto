@@ -14,12 +14,28 @@ const supabase = createClient(
   process.env.SUPABASE_ANON_KEY
 );
 
-// --- AUTH: SIGN IN, CREATE ACCOUNT & TOTP 2FA ---
+// --- AUTH: SIGN IN (CHECKS TOTP FACTORS), CREATE ACCOUNT & TOTP 2FA ---
 app.post('/api/auth/signin', async (req, res) => {
   const { email, password } = req.body;
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) return res.status(400).json({ error: error.message });
-  res.json({ user: data.user, session: data.session });
+
+  // Check if user already has an enrolled verified TOTP factor
+  const userClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
+  await userClient.auth.setSession({
+    access_token: data.session.access_token,
+    refresh_token: data.session.refresh_token
+  });
+
+  const { data: factorsData } = await userClient.auth.mfa.listFactors();
+  const verifiedTotp = (factorsData?.totp || []).find(f => f.status === 'verified');
+
+  res.json({
+    user: data.user,
+    session: data.session,
+    requiresMfaVerify: Boolean(verifiedTotp),
+    factorId: verifiedTotp ? verifiedTotp.id : null
+  });
 });
 
 app.post('/api/auth/signup', async (req, res) => {
@@ -127,7 +143,6 @@ app.post('/api/scan', async (req, res) => {
     });
   }
 
-  // Log unregistered student to anomalies table (without halting queue)
   if (!student) {
     await supabase.from('anomalies').insert([{
       event_id,
@@ -139,7 +154,6 @@ app.post('/api/scan', async (req, res) => {
 
   const studentName = student ? student.full_name : 'Unregistered Student (Anomaly)';
 
-  // First Scan -> CHECK-IN
   if (!existing) {
     const status = student ? 'Checked-In' : 'Anomaly / Not on Masterlist';
     const { error } = await supabase.from('attendance_logs').insert([{
@@ -161,7 +175,6 @@ app.post('/api/scan', async (req, res) => {
     });
   }
 
-  // Second Scan -> CHECK-OUT (with same-day calendar pairing & overnight voiding)
   if (!existing.check_out_time) {
     const checkIn = new Date(existing.check_in_time);
     const sameDay = checkIn.toDateString() === scanTime.toDateString();

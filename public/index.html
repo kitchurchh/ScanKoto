@@ -59,16 +59,10 @@
       </form>
 
       <p id="login-msg" class="auth-msg hidden"></p>
-
-      <div class="portal-switch">
-        <button type="button" onclick="openPublicPortal()" class="link-btn">
-          Student Self-Lookup Portal →
-        </button>
-      </div>
     </div>
   </div>
 
-  <!-- STEP 2 OF 2: TOTP 2FA ENROLLMENT -->
+  <!-- STEP 2 OF 2: MANDATORY TOTP 2FA ENROLLMENT / CHALLENGE -->
   <div id="totp-screen" class="login-wrapper hidden">
     <div class="login-card">
       <span class="corner tl"></span>
@@ -76,29 +70,42 @@
       <span class="corner bl"></span>
       <span class="corner br"></span>
 
-      <span class="badge-mono">OPERATOR REGISTRATION // STEP 2 OF 2</span>
-      <h2>Setup TOTP 2FA</h2>
-      <p class="subtext">Scan QR code with Google Authenticator or Authy</p>
+      <div class="logo-box">
+        <svg width="34" height="34" viewBox="0 0 36 36" fill="none">
+          <path d="M5 11V7C5 5.89543 5.89543 5 7 5H11" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M25 5H29C30.1046 5 31 5.89543 31 7V11" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M31 25V29C31 30.1046 30.1046 31 29 31H25" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M11 31H7C5.89543 31 5 30.1046 5 29V25" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <rect x="12" y="15" width="12" height="10" rx="2" stroke="#0f172a" stroke-width="1.8"/>
+          <path d="M15 15V12C15 10.3431 16.3431 9 18 9C19.6569 9 21 10.3431 21 12V15" stroke="#10b981" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </div>
 
-      <div id="totp-qr-container" class="qr-enroll-box"></div>
-      <p id="totp-secret-text" class="secret-code"></p>
+      <span id="totp-badge" class="badge-mono">AAL2 SECURITY VERIFICATION // STEP 2 OF 2</span>
+      <h2 id="totp-heading">Authenticator Verification</h2>
+      <p id="totp-subtext" class="subtext">Enter the 6-digit code from your Authenticator app</p>
+
+      <div id="totp-enroll-wrapper" class="hidden">
+        <div id="totp-qr-container" class="qr-enroll-box"></div>
+        <p id="totp-secret-text" class="secret-code"></p>
+      </div>
 
       <form onsubmit="handleVerifyTOTP(event)">
         <label>6-Digit Authenticator Code</label>
-        <input type="text" id="totp-code" maxlength="6" placeholder="000000" required />
-        <button type="submit" class="btn-continue">Verify & Complete Setup</button>
+        <input type="text" id="totp-code" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="000000" required />
+        <button type="submit" id="totp-verify-btn" class="btn-continue">Verify Code</button>
       </form>
 
       <p id="totp-msg" class="auth-msg hidden"></p>
       <div class="portal-switch">
-        <button type="button" onclick="skipTOTPToConsole()" class="link-btn">
-          Continue to Console →
+        <button type="button" onclick="cancelMfaToLogin()" class="link-btn">
+          ← Back to Sign In
         </button>
       </div>
     </div>
   </div>
 
-  <!-- SCR-07: PRIVACY-SCOPED STUDENT LOOKUP PORTAL (RA 10173) -->
+  <!-- SCR-07: PRIVACY-SCOPED STUDENT LOOKUP PORTAL (DIRECT LINK ?portal=EVENT_ID) -->
   <div id="public-portal-screen" class="login-wrapper hidden">
     <div class="login-card">
       <span class="corner tl"></span>

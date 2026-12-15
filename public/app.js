@@ -11,15 +11,14 @@ let cooldown = {};
 const QUEUE_KEY = 'scankoto_offline_queue';
 const ROSTER_CACHE_KEY = 'scankoto_roster_cache';
 const SCAN_COOLDOWN_MS = 15000;
-const CHUNK_SIZE = 50; // DF-03: Chunked sync batches of 50 records
-const CSU_ID_REGEX = /^2\d{2}-\d{5,6}$/; // DF-01: Supports 5- and 6-digit suffixes
+const CHUNK_SIZE = 50;
+const CSU_ID_REGEX = /^2\d{2}-\d{5,6}$/;
 
-// --- REQUEST PERSISTENT STORAGE (NFR-03) ---
 if (navigator.storage && navigator.storage.persist) {
   navigator.storage.persist().catch(() => {});
 }
 
-// --- WEB AUDIO API CHIMES (NFR-04) ---
+// --- WEB AUDIO API CHIMES ---
 function playBeep(type = 'ok') {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -35,7 +34,7 @@ function playBeep(type = 'ok') {
   } catch {}
 }
 
-// --- FORMAT MANILA UTC+8 TIMESTAMP (DF-05) ---
+// --- FORMAT MANILA UTC+8 TIMESTAMP ---
 function formatManilaTime(isoStr) {
   if (!isoStr) return '—';
   return new Date(isoStr).toLocaleString('en-PH', {
@@ -79,7 +78,7 @@ function updateQueueUI() {
   if (el) el.textContent = `Offline Queue: ${getOfflineQueue().length} pending scans`;
 }
 
-// --- SIGN IN / CREATE ACCOUNT ---
+// --- SIGN IN / CREATE ACCOUNT + MANDATORY AAL2 TOTP 2FA ---
 function setAuthMode(mode) {
   authMode = mode;
   const isSignup = mode === 'signup';
@@ -161,19 +160,26 @@ async function handleAuthSubmit(e) {
       msgEl.textContent = data.error || 'Authentication failed.';
       msgEl.className = 'auth-msg';
       msgEl.classList.remove('hidden');
-    } else if (authMode === 'signup') {
-      if (!data.session) {
-        msgEl.textContent = 'Account created! Check your email to verify, then Sign In.';
-        msgEl.className = 'auth-msg success';
-        msgEl.classList.remove('hidden');
-        setAuthMode('signin');
-      } else {
-        pendingSession = { email: data.user?.email || email, session: data.session };
-        await startTOTPEnrollment();
-      }
+      return;
+    }
+
+    if (!data.session) {
+      msgEl.textContent = 'Account created! Check your email to confirm, then Sign In to setup 2FA.';
+      msgEl.className = 'auth-msg success';
+      msgEl.classList.remove('hidden');
+      setAuthMode('signin');
+      return;
+    }
+
+    pendingSession = { email: data.user?.email || email, session: data.session };
+
+    // If user already enrolled TOTP on Sign In -> ask 6-digit Authenticator Code immediately
+    if (authMode === 'signin' && data.requiresMfaVerify && data.factorId) {
+      enrolledFactorId = data.factorId;
+      showTotpChallengeScreen();
     } else {
-      localStorage.setItem('scankoto_officer', data.user?.email || email);
-      checkSession();
+      // First-time Create Account OR Sign In without TOTP enrolled yet -> force TOTP QR setup
+      await startTOTPEnrollment();
     }
   } catch {
     msgEl.textContent = 'Network error. Check server connection.';
@@ -185,9 +191,29 @@ async function handleAuthSubmit(e) {
   }
 }
 
+function showTotpChallengeScreen() {
+  document.getElementById('login-screen').classList.add('hidden');
+  document.getElementById('totp-screen').classList.remove('hidden');
+  document.getElementById('totp-enroll-wrapper').classList.add('hidden');
+  document.getElementById('totp-badge').textContent = 'AAL2 SECURITY CHALLENGE // STEP 2 OF 2';
+  document.getElementById('totp-heading').textContent = 'Two-Factor Authentication';
+  document.getElementById('totp-subtext').textContent = 'Enter the 6-digit code from your Authenticator app';
+  document.getElementById('totp-verify-btn').textContent = 'Verify & Enter Console';
+  document.getElementById('totp-msg').classList.add('hidden');
+  document.getElementById('totp-code').value = '';
+  document.getElementById('totp-code').focus();
+}
+
 async function startTOTPEnrollment() {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('totp-screen').classList.remove('hidden');
+  document.getElementById('totp-enroll-wrapper').classList.remove('hidden');
+  document.getElementById('totp-badge').textContent = 'OPERATOR REGISTRATION // STEP 2 OF 2';
+  document.getElementById('totp-heading').textContent = 'Setup TOTP 2FA';
+  document.getElementById('totp-subtext').textContent = 'Scan QR code with Google Authenticator or Authy, then enter the 6-digit code';
+  document.getElementById('totp-verify-btn').textContent = 'Verify & Complete Setup';
+  document.getElementById('totp-msg').classList.add('hidden');
+  document.getElementById('totp-code').value = '';
 
   try {
     const res = await fetch('/api/auth/mfa/enroll', {
@@ -204,7 +230,8 @@ async function startTOTPEnrollment() {
       document.getElementById('totp-qr-container').innerHTML = `<img src="${data.qr_code}" alt="TOTP QR" />`;
       document.getElementById('totp-secret-text').textContent = `Manual Secret: ${data.secret}`;
     } else {
-      document.getElementById('totp-secret-text').textContent = data.error || 'TOTP MFA ready to skip or enable in Supabase.';
+      document.getElementById('totp-secret-text').textContent =
+        data.error || 'Enable TOTP MFA in Supabase Dashboard (Auth -> Multi-Factor).';
     }
   } catch {
     document.getElementById('totp-secret-text').textContent = 'Could not load TOTP QR code.';
@@ -215,36 +242,52 @@ async function handleVerifyTOTP(e) {
   e.preventDefault();
   const code = document.getElementById('totp-code').value.trim();
   const msgEl = document.getElementById('totp-msg');
+  const btn = document.getElementById('totp-verify-btn');
+
+  msgEl.classList.add('hidden');
 
   if (!enrolledFactorId || !pendingSession) {
-    skipTOTPToConsole();
+    msgEl.textContent = 'TOTP factor not initialized. Please try signing in again.';
+    msgEl.classList.remove('hidden');
     return;
   }
 
-  const res = await fetch('/api/auth/mfa/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      access_token: pendingSession.session.access_token,
-      refresh_token: pendingSession.session.refresh_token,
-      factorId: enrolledFactorId,
-      code
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    skipTOTPToConsole();
-  } else {
-    msgEl.textContent = data.error || 'Invalid 6-digit code.';
+  btn.disabled = true;
+  btn.textContent = 'Verifying Code...';
+
+  try {
+    const res = await fetch('/api/auth/mfa/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        access_token: pendingSession.session.access_token,
+        refresh_token: pendingSession.session.refresh_token,
+        factorId: enrolledFactorId,
+        code
+      })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      localStorage.setItem('scankoto_officer', pendingSession.email);
+      checkSession();
+    } else {
+      msgEl.textContent = data.error || 'Invalid 6-digit authenticator code.';
+      msgEl.classList.remove('hidden');
+    }
+  } catch {
+    msgEl.textContent = 'Network error while verifying 2FA code.';
     msgEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Verify Code';
   }
 }
 
-function skipTOTPToConsole() {
-  if (pendingSession) {
-    localStorage.setItem('scankoto_officer', pendingSession.email);
-  }
-  checkSession();
+function cancelMfaToLogin() {
+  pendingSession = null;
+  enrolledFactorId = null;
+  document.getElementById('totp-screen').classList.add('hidden');
+  document.getElementById('login-screen').classList.remove('hidden');
 }
 
 function handleOfficerLogout() {
@@ -277,9 +320,7 @@ function copyStudentPortalLink() {
 }
 
 function backToLogin() {
-  window.history.replaceState({}, document.title, window.location.pathname);
-  document.getElementById('public-portal-screen').classList.add('hidden');
-  document.getElementById('login-screen').classList.remove('hidden');
+  window.location.href = window.location.pathname;
 }
 
 async function lookupStudentStatus(e) {
@@ -648,12 +689,10 @@ function queueScanOffline(payload) {
   );
 }
 
-// DF-02 & DF-03: Chronological sorting + 50-record batch chunking
 async function syncOfflineQueue() {
   const q = getOfflineQueue();
   if (!q.length || !navigator.onLine) return;
 
-  // Sort chronologically by scanned_at so Check-In is always processed before Check-Out
   const sorted = [...q].sort((a, b) => new Date(a.scanned_at) - new Date(b.scanned_at));
   const remaining = [];
 
@@ -713,7 +752,7 @@ function stopScanner() {
   }
 }
 
-// --- SINGLE-SHEET TWO-TIER LCO .XLSX EXPORT WITH UTC+8 TIMESTAMPS (FR-05 / DF-05) ---
+// --- SINGLE-SHEET TWO-TIER LCO .XLSX EXPORT WITH UTC+8 TIMESTAMPS ---
 function exportLCOExcel() {
   const eventId = document.getElementById('event-select').value;
   const evt = allEvents.find(e => e.event_id === eventId);
