@@ -11,7 +11,7 @@ let activeEventId = null;
 
 const QUEUE_KEY = 'scankoto_offline_queue';
 const ROSTER_CACHE_KEY = 'scankoto_roster_cache';
-const SCAN_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute scanning cooldown per video
+const SCAN_COOLDOWN_MS = 5 * 60 * 1000;
 const CHUNK_SIZE = 50;
 const CSU_ID_REGEX = /^2\d{2}-\d{5,6}$/;
 
@@ -234,7 +234,15 @@ async function startTOTPEnrollment() {
     const data = await res.json();
     if (res.ok && data.qr_code) {
       enrolledFactorId = data.factorId;
-      document.getElementById('totp-qr-container').innerHTML = `<img src="${data.qr_code}" alt="TOTP QR" />`;
+      const qrBox = document.getElementById('totp-qr-container');
+      const rawQr = data.qr_code.trim();
+      if (rawQr.startsWith('<svg')) {
+        qrBox.innerHTML = rawQr;
+      } else if (rawQr.startsWith('data:image/svg+xml;utf8,')) {
+        qrBox.innerHTML = decodeURIComponent(rawQr.replace('data:image/svg+xml;utf8,', ''));
+      } else {
+        qrBox.innerHTML = `<img src="${rawQr}" alt="TOTP QR" />`;
+      }
       document.getElementById('totp-secret-text').textContent = `Manual Secret: ${data.secret}`;
     } else {
       document.getElementById('totp-secret-text').textContent =
