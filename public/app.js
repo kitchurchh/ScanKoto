@@ -238,8 +238,13 @@ async function startTOTPEnrollment() {
       const svgMatch = data.qr_code.match(/<svg[\s\S]*<\/svg>/i);
       if (svgMatch) {
         qrBox.innerHTML = svgMatch[0];
+        const svgEl = qrBox.querySelector('svg');
+        if (svgEl) {
+          svgEl.style.width = '210px';
+          svgEl.style.height = '210px';
+        }
       } else {
-        qrBox.innerHTML = `<img src="${data.qr_code}" alt="TOTP QR" />`;
+        qrBox.innerHTML = `<img src="${data.qr_code}" alt="TOTP QR" style="width:210px;height:210px;" />`;
       }
       document.getElementById('totp-secret-text').textContent = `Manual Secret: ${data.secret}`;
     } else {
@@ -743,22 +748,23 @@ function applySuggestion(id, inputId, boxId) {
 
 // --- QR SCANNER, 5-MIN COOLDOWN & CHUNKED OFFLINE SYNC ---
 async function submitScan(rawId, resultBoxId = 'scan-result') {
-  const studentId = rawId.trim();
   const eventId = activeEventId || document.getElementById('event-select')?.value;
-  if (!eventId || !studentId) return alert('Select or create a session first!');
+  if (!eventId || !rawId.trim()) return alert('Select or create a session first!');
 
   const evt = allEvents.find(e => e.event_id === eventId);
   if (evt?.is_locked) {
     playBeep('warn');
-    showScanBox('SESSION LOCKED', studentId, 'Scanning link is locked by the organizer.', 'warn', resultBoxId);
+    showScanBox('SESSION LOCKED', rawId.trim(), 'Scanning link is locked by the organizer.', 'warn', resultBoxId);
     return;
   }
 
-  if (!CSU_ID_REGEX.test(studentId)) {
+  const idMatch = rawId.trim().match(/2\d{2}-\d{5,6}/);
+  if (!idMatch || !CSU_ID_REGEX.test(idMatch[0])) {
     playBeep('warn');
-    showScanBox('INVALID QR FORMAT', studentId, 'Must match 2XX-XXXXX or 2XX-XXXXXX format.', 'warn', resultBoxId);
+    showScanBox('INVALID QR FORMAT', rawId.trim(), 'Must contain 2XX-XXXXX or 2XX-XXXXXX format.', 'warn', resultBoxId);
     return;
   }
+  const studentId = idMatch[0];
 
   const now = Date.now();
   if (cooldown[studentId] && now - cooldown[studentId] < SCAN_COOLDOWN_MS) {
@@ -858,7 +864,7 @@ function startScanner(elementId = 'reader') {
   qrScanner = new Html5Qrcode(elementId);
   qrScanner.start(
     { facingMode: "environment" },
-    { fps: 10, qrbox: 220 },
+    { fps: 15, qrbox: { width: 260, height: 260 } },
     (text) => submitScan(text, resultBoxId),
     () => {}
   ).catch(err => alert('Camera error: ' + err));
