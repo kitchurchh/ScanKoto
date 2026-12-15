@@ -1,13 +1,56 @@
+let authMode = 'signin';
+let pendingSession = null;
+let enrolledFactorId = null;
 let qrScanner = null;
 let allEvents = [];
 let currentRoster = [];
 let currentLogs = [];
+let currentAnomalies = [];
 let cooldown = {};
 
 const QUEUE_KEY = 'scankoto_offline_queue';
 const ROSTER_CACHE_KEY = 'scankoto_roster_cache';
+const SCAN_COOLDOWN_MS = 15000;
+const CHUNK_SIZE = 50; // DF-03: Chunked sync batches of 50 records
+const CSU_ID_REGEX = /^2\d{2}-\d{5,6}$/; // DF-01: Supports 5- and 6-digit suffixes
 
-// --- ONLINE / OFFLINE NETWORK LISTENER (FR-02 / FR-03) ---
+// --- REQUEST PERSISTENT STORAGE (NFR-03) ---
+if (navigator.storage && navigator.storage.persist) {
+  navigator.storage.persist().catch(() => {});
+}
+
+// --- WEB AUDIO API CHIMES (NFR-04) ---
+function playBeep(type = 'ok') {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = type === 'ok' ? 880 : 320;
+    osc.type = type === 'ok' ? 'sine' : 'triangle';
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    osc.start();
+    osc.stop(ctx.currentTime + (type === 'ok' ? 0.14 : 0.25));
+  } catch {}
+}
+
+// --- FORMAT MANILA UTC+8 TIMESTAMP (DF-05) ---
+function formatManilaTime(isoStr) {
+  if (!isoStr) return '—';
+  return new Date(isoStr).toLocaleString('en-PH', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true
+  });
+}
+
+// --- NETWORK STATUS ---
 window.addEventListener('online', () => {
   updateNetBadge();
   syncOfflineQueue();
@@ -36,11 +79,47 @@ function updateQueueUI() {
   if (el) el.textContent = `Offline Queue: ${getOfflineQueue().length} pending scans`;
 }
 
-// --- OFFICER AUTH ---
+// --- SIGN IN / CREATE ACCOUNT ---
+function setAuthMode(mode) {
+  authMode = mode;
+  const isSignup = mode === 'signup';
+
+  document.getElementById('tab-signin').classList.toggle('active', !isSignup);
+  document.getElementById('tab-signup').classList.toggle('active', isSignup);
+
+  document.getElementById('auth-badge').textContent = isSignup
+    ? 'OPERATOR REGISTRATION // STEP 1 OF 2'
+    : 'OPERATOR ACCESS TERMINAL';
+  document.getElementById('auth-heading').textContent = isSignup
+    ? 'Create Account'
+    : 'SCANKOTO Console';
+  document.getElementById('auth-subtext').textContent = isSignup
+    ? 'Register an operator account (TOTP 2FA required next)'
+    : 'Authenticate to manage attendance sessions';
+
+  document.getElementById('min-chars-hint').classList.toggle('hidden', !isSignup);
+  document.getElementById('confirm-pass-group').classList.toggle('hidden', !isSignup);
+  document.getElementById('login-confirm-password').required = isSignup;
+
+  document.getElementById('auth-submit-btn').textContent = isSignup
+    ? 'Create Account & Setup 2FA'
+    : 'Continue';
+
+  document.getElementById('login-msg').classList.add('hidden');
+}
+
 function checkSession() {
+  const params = new URLSearchParams(window.location.search);
+  const portalEvent = params.get('portal');
+  if (portalEvent) {
+    openPublicPortal(portalEvent);
+    return;
+  }
+
   const officer = localStorage.getItem('scankoto_officer');
   if (officer) {
     document.getElementById('login-screen').classList.add('hidden');
+    document.getElementById('totp-screen').classList.add('hidden');
     document.getElementById('public-portal-screen').classList.add('hidden');
     document.getElementById('main-app').classList.remove('hidden');
     document.getElementById('logged-officer-label').textContent = `Operator: ${officer}`;
@@ -49,18 +128,123 @@ function checkSession() {
   }
 }
 
-function handleOfficerLogin(e) {
+async function handleAuthSubmit(e) {
   e.preventDefault();
   const email = document.getElementById('login-email').value.trim();
-  const pass = document.getElementById('login-password').value;
-  if (pass.length >= 6) {
-    localStorage.setItem('scankoto_officer', email);
-    checkSession();
-  } else {
-    const err = document.getElementById('login-error');
-    err.textContent = 'Invalid credentials (minimum 6 characters).';
-    err.classList.remove('hidden');
+  const password = document.getElementById('login-password').value;
+  const confirmPass = document.getElementById('login-confirm-password').value;
+  const msgEl = document.getElementById('login-msg');
+  const btn = document.getElementById('auth-submit-btn');
+
+  msgEl.classList.add('hidden');
+
+  if (authMode === 'signup' && password !== confirmPass) {
+    msgEl.textContent = 'Passwords do not match.';
+    msgEl.className = 'auth-msg';
+    msgEl.classList.remove('hidden');
+    return;
   }
+
+  btn.disabled = true;
+  btn.textContent = authMode === 'signin' ? 'Authenticating...' : 'Creating Account...';
+
+  const endpoint = authMode === 'signin' ? '/api/auth/signin' : '/api/auth/signup';
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json();
+
+    if (!res.ok) {
+      msgEl.textContent = data.error || 'Authentication failed.';
+      msgEl.className = 'auth-msg';
+      msgEl.classList.remove('hidden');
+    } else if (authMode === 'signup') {
+      if (!data.session) {
+        msgEl.textContent = 'Account created! Check your email to verify, then Sign In.';
+        msgEl.className = 'auth-msg success';
+        msgEl.classList.remove('hidden');
+        setAuthMode('signin');
+      } else {
+        pendingSession = { email: data.user?.email || email, session: data.session };
+        await startTOTPEnrollment();
+      }
+    } else {
+      localStorage.setItem('scankoto_officer', data.user?.email || email);
+      checkSession();
+    }
+  } catch {
+    msgEl.textContent = 'Network error. Check server connection.';
+    msgEl.className = 'auth-msg';
+    msgEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = authMode === 'signin' ? 'Continue' : 'Create Account & Setup 2FA';
+  }
+}
+
+async function startTOTPEnrollment() {
+  document.getElementById('login-screen').classList.add('hidden');
+  document.getElementById('totp-screen').classList.remove('hidden');
+
+  try {
+    const res = await fetch('/api/auth/mfa/enroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        access_token: pendingSession.session.access_token,
+        refresh_token: pendingSession.session.refresh_token
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.qr_code) {
+      enrolledFactorId = data.factorId;
+      document.getElementById('totp-qr-container').innerHTML = `<img src="${data.qr_code}" alt="TOTP QR" />`;
+      document.getElementById('totp-secret-text').textContent = `Manual Secret: ${data.secret}`;
+    } else {
+      document.getElementById('totp-secret-text').textContent = data.error || 'TOTP MFA ready to skip or enable in Supabase.';
+    }
+  } catch {
+    document.getElementById('totp-secret-text').textContent = 'Could not load TOTP QR code.';
+  }
+}
+
+async function handleVerifyTOTP(e) {
+  e.preventDefault();
+  const code = document.getElementById('totp-code').value.trim();
+  const msgEl = document.getElementById('totp-msg');
+
+  if (!enrolledFactorId || !pendingSession) {
+    skipTOTPToConsole();
+    return;
+  }
+
+  const res = await fetch('/api/auth/mfa/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      access_token: pendingSession.session.access_token,
+      refresh_token: pendingSession.session.refresh_token,
+      factorId: enrolledFactorId,
+      code
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    skipTOTPToConsole();
+  } else {
+    msgEl.textContent = data.error || 'Invalid 6-digit code.';
+    msgEl.classList.remove('hidden');
+  }
+}
+
+function skipTOTPToConsole() {
+  if (pendingSession) {
+    localStorage.setItem('scankoto_officer', pendingSession.email);
+  }
+  checkSession();
 }
 
 function handleOfficerLogout() {
@@ -69,19 +253,31 @@ function handleOfficerLogout() {
   location.reload();
 }
 
-// --- FR-06: PRIVACY-SCOPED STUDENT LOOKUP PORTAL ---
-async function openPublicPortal() {
+// --- SCR-07: PRIVACY-SCOPED STUDENT LOOKUP PORTAL ---
+async function openPublicPortal(preselectedEventId = null) {
   document.getElementById('login-screen').classList.add('hidden');
+  document.getElementById('main-app').classList.add('hidden');
   document.getElementById('public-portal-screen').classList.remove('hidden');
+
   const res = await fetch('/api/events');
   const events = await res.json();
   const select = document.getElementById('portal-event-select');
   select.innerHTML = events.length
-    ? events.map(e => `<option value="${e.event_id}">${e.event_name}</option>`).join('')
+    ? events.map(e => `<option value="${e.event_id}" ${e.event_id === preselectedEventId ? 'selected' : ''}>${e.event_name}</option>`).join('')
     : '<option value="">No Active Events</option>';
 }
 
+function copyStudentPortalLink() {
+  const eventId = document.getElementById('event-select').value;
+  if (!eventId) return alert('Select an event first!');
+  const link = `${window.location.origin}/?portal=${encodeURIComponent(eventId)}`;
+  navigator.clipboard.writeText(link)
+    .then(() => alert(`Student Self-Lookup Portal link copied!\n${link}`))
+    .catch(() => prompt('Copy this Student Portal link:', link));
+}
+
 function backToLogin() {
+  window.history.replaceState({}, document.title, window.location.pathname);
   document.getElementById('public-portal-screen').classList.add('hidden');
   document.getElementById('login-screen').classList.remove('hidden');
 }
@@ -104,9 +300,7 @@ async function lookupStudentStatus(e) {
 
   box.classList.remove('hidden');
   if (!record) {
-    box.style.background = '#fff1f2';
-    box.style.borderColor = '#fecdd3';
-    box.style.color = '#9f1239';
+    box.className = 'result-box warn';
     box.innerHTML = `<strong>No Record Found</strong><br/>Student ID <b>${studentId}</b> has no attendance log for this event.`;
     return;
   }
@@ -115,13 +309,11 @@ async function lookupStudentStatus(e) {
   if (record.check_out_time) {
     mins = Math.max(0, Math.floor((new Date(record.check_out_time) - new Date(record.check_in_time)) / 60000));
   }
-  box.style.background = '#ecfdf5';
-  box.style.borderColor = '#a7f3d0';
-  box.style.color = '#065f46';
+  box.className = 'result-box';
   box.innerHTML = `
     <strong>Student ID: ${record.student_id}</strong><br/>
-    Time In: ${new Date(record.check_in_time).toLocaleTimeString()}<br/>
-    Time Out: ${record.check_out_time ? new Date(record.check_out_time).toLocaleTimeString() : 'Active / Pending'}<br/>
+    Time In: ${formatManilaTime(record.check_in_time)}<br/>
+    Time Out: ${record.check_out_time ? formatManilaTime(record.check_out_time) : 'Active / Pending'}<br/>
     Rendered: <b>${mins} mins</b> (Required: ${evt?.min_duration_minutes || 0} mins)<br/>
     Status: <b>${record.status}</b>
   `;
@@ -129,7 +321,7 @@ async function lookupStudentStatus(e) {
 
 // --- NAVIGATION ---
 function switchTab(tab) {
-  ['dashboard', 'create', 'scanner'].forEach(t => {
+  ['dashboard', 'events', 'create', 'scanner'].forEach(t => {
     document.getElementById(`tab-${t}`).classList.add('hidden');
     document.getElementById(`btn-${t}`).classList.remove('active');
   });
@@ -142,18 +334,54 @@ function switchTab(tab) {
     document.getElementById('scanner-event-label').textContent = sel.options[sel.selectedIndex]?.text || 'Field QR Scanner';
     updateQueueUI();
   }
+  if (tab === 'events') renderManageEventsTable();
   if (tab === 'dashboard') loadLogs();
 }
 
-// --- EVENTS, ROSTER PRE-CACHING & LOCKING ---
+// --- EVENTS, ROSTER PRE-CACHING & ARCHIVING ---
 async function loadEvents() {
   const res = await fetch('/api/events');
   allEvents = await res.json();
   const select = document.getElementById('event-select');
   select.innerHTML = allEvents.length
-    ? allEvents.map(e => `<option value="${e.event_id}">${e.event_name} ${e.is_locked ? '(LOCKED)' : ''}</option>`).join('')
+    ? allEvents.map(e => `<option value="${e.event_id}">${e.event_name} ${e.is_locked ? '[ARCHIVED]' : ''}</option>`).join('')
     : '<option value="">No Events Found</option>';
+  renderManageEventsTable();
   await onEventChange();
+}
+
+function renderManageEventsTable() {
+  const tbody = document.getElementById('events-manage-table');
+  if (!tbody) return;
+  tbody.innerHTML = allEvents.length
+    ? allEvents.map(ev => `
+      <tr>
+        <td><strong>${ev.event_name}</strong><br/><small style="color:#64748b">${ev.event_id}</small></td>
+        <td>${ev.min_duration_minutes} mins</td>
+        <td>${ev.is_locked ? 'Archived / Locked' : 'Active'}</td>
+        <td>
+          <button class="btn-xs" onclick="toggleEventLockById('${ev.event_id}', ${!ev.is_locked})">
+            ${ev.is_locked ? 'Unlock' : 'Lock & Archive'}
+          </button>
+        </td>
+      </tr>
+    `).join('')
+    : '<tr><td colspan="4">No events created yet.</td></tr>';
+}
+
+async function downloadOfflineData() {
+  const eventId = document.getElementById('event-select').value;
+  if (!eventId) return alert('Select an event first!');
+  try {
+    const res = await fetch(`/api/roster/${eventId}`);
+    currentRoster = await res.json();
+    const cache = JSON.parse(localStorage.getItem(ROSTER_CACHE_KEY) || '{}');
+    cache[eventId] = currentRoster;
+    localStorage.setItem(ROSTER_CACHE_KEY, JSON.stringify(cache));
+    alert(`Downloaded & cached ${currentRoster.length} student records for offline scanning.`);
+  } catch {
+    alert('Failed to download offline roster. Check internet connection.');
+  }
 }
 
 async function onEventChange() {
@@ -166,7 +394,6 @@ async function onEventChange() {
     lockBtn.textContent = evt.is_locked ? 'Unlock Event' : 'Lock Event';
   }
 
-  // FR-02: Pre-cache event_roster locally for offline lookup & fuzzy search
   try {
     const res = await fetch(`/api/roster/${eventId}`);
     currentRoster = await res.json();
@@ -185,8 +412,10 @@ async function toggleEventLock() {
   const eventId = document.getElementById('event-select').value;
   const evt = allEvents.find(e => e.event_id === eventId);
   if (!evt) return;
+  await toggleEventLockById(eventId, !evt.is_locked);
+}
 
-  const nextState = !evt.is_locked;
+async function toggleEventLockById(eventId, nextState) {
   await fetch(`/api/events/${eventId}/lock`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -245,21 +474,41 @@ async function loadLogs() {
 
   const evt = allEvents.find(e => e.event_id === eventId);
   document.getElementById('event-meta').textContent =
-    `Session: ${eventId} · Required: ${evt?.min_duration_minutes || 0} mins · Status: ${evt?.is_locked ? 'LOCKED' : 'ACTIVE'}`;
+    `Session: ${eventId} · Required: ${evt?.min_duration_minutes || 0} mins · State: ${evt?.is_locked ? 'LOCKED' : 'ACTIVE'}`;
 
-  const res = await fetch(`/api/logs/${eventId}`);
-  currentLogs = await res.json();
+  const [logsRes, anomRes] = await Promise.all([
+    fetch(`/api/logs/${eventId}`),
+    fetch(`/api/anomalies/${eventId}`)
+  ]);
+  currentLogs = await logsRes.json();
+  currentAnomalies = anomRes.ok ? await anomRes.json() : [];
 
-  const rosterMap = Object.fromEntries(currentRoster.map(r => [r.student_id, r.full_name]));
   const clearedCount = currentLogs.filter(l => l.status === 'Completed / Valid' || l.status === 'Officer Override (Valid)').length;
   const activeIn = currentLogs.filter(l => !l.check_out_time).length;
 
   document.getElementById('stat-total').textContent = `${currentLogs.length} / ${currentRoster.length}`;
   document.getElementById('stat-in').textContent = activeIn;
   document.getElementById('stat-cleared').textContent = clearedCount;
+  document.getElementById('stat-anomalies').textContent = currentAnomalies.length;
 
-  tbody.innerHTML = currentLogs.length
-    ? currentLogs.map(log => {
+  renderLogsTable();
+}
+
+function renderLogsTable() {
+  const tbody = document.getElementById('logs-table');
+  const query = (document.getElementById('search-filter')?.value || '').toLowerCase();
+  const statusFilter = document.getElementById('status-filter')?.value || 'ALL';
+  const rosterMap = Object.fromEntries(currentRoster.map(r => [r.student_id, r.full_name]));
+
+  const filtered = currentLogs.filter(log => {
+    const name = (rosterMap[log.student_id] || 'Unregistered Student').toLowerCase();
+    const matchesSearch = log.student_id.toLowerCase().includes(query) || name.includes(query);
+    const matchesStatus = statusFilter === 'ALL' || log.status.includes(statusFilter);
+    return matchesSearch && matchesStatus;
+  });
+
+  tbody.innerHTML = filtered.length
+    ? filtered.map(log => {
       const mins = log.check_out_time
         ? Math.max(0, Math.floor((new Date(log.check_out_time) - new Date(log.check_in_time)) / 60000))
         : 0;
@@ -276,12 +525,11 @@ async function loadLogs() {
         </tr>
       `;
     }).join('')
-    : '<tr><td colspan="7">No scans recorded yet.</td></tr>';
+    : '<tr><td colspan="7">No matching records found.</td></tr>';
 }
 
-// --- FR-04: OFFICER AUDIT OVERRIDE (BR-06) ---
 async function overrideRecord(recordId) {
-  const reason = prompt('Enter Officer Audit Override reason (e.g., Validated early exit):');
+  const reason = prompt('Enter Officer Audit Override reason:');
   if (!reason) return;
   await fetch(`/api/logs/${recordId}/override`, {
     method: 'PATCH',
@@ -291,7 +539,7 @@ async function overrideRecord(recordId) {
   loadLogs();
 }
 
-// --- FR-01: LEVENSHTEIN FUZZY SUGGESTION FOR MANUAL ID ---
+// --- LEVENSHTEIN FUZZY MATCH ---
 function levenshtein(a, b) {
   const m = Array.from({ length: a.length + 1 }, (_, i) => [i]);
   for (let j = 0; j <= b.length; j++) m[0][j] = j;
@@ -343,23 +591,28 @@ function applySuggestion(id) {
   checkFuzzyMatch(id);
 }
 
-// --- FR-01 / FR-02 / FR-03: SCANNER & OFFLINE QUEUE ---
+// --- QR SCANNER, 15S COOLDOWN & CHUNKED OFFLINE SYNC ---
 async function submitScan(rawId) {
   const studentId = rawId.trim();
   const eventId = document.getElementById('event-select').value;
   if (!eventId || !studentId) return alert('Select or create an event first!');
 
+  if (!CSU_ID_REGEX.test(studentId)) {
+    playBeep('warn');
+    showScanBox('INVALID QR FORMAT', studentId, 'Must match 2XX-XXXXX or 2XX-XXXXXX format.', 'warn');
+    return;
+  }
+
   const now = Date.now();
-  // FR-01: 15-second duplicate scan cooldown (BR-05)
-  if (cooldown[studentId] && now - cooldown[studentId] < 15000) {
-    showScanBox('THROTTLED (15s Cooldown)', studentId, 'Duplicate scan ignored.');
+  if (cooldown[studentId] && now - cooldown[studentId] < SCAN_COOLDOWN_MS) {
+    playBeep('warn');
+    showScanBox('THROTTLED (15s Cooldown)', studentId, 'Duplicate scan rejected.', 'warn');
     return;
   }
   cooldown[studentId] = now;
 
   const payload = { event_id: eventId, student_id: studentId, scanned_at: new Date(now).toISOString() };
 
-  // If offline, queue locally
   if (!navigator.onLine) {
     queueScanOffline(payload);
     return;
@@ -372,7 +625,9 @@ async function submitScan(rawId) {
       body: JSON.stringify(payload)
     });
     const data = await res.json();
-    showScanBox(data.action, `${data.student_id} (${data.studentName})`, data.status);
+    const tone = data.tone || (res.ok ? 'ok' : 'warn');
+    playBeep(tone);
+    showScanBox(data.action, `${data.student_id} (${data.studentName})`, data.status, tone);
   } catch {
     queueScanOffline(payload);
   }
@@ -383,38 +638,49 @@ function queueScanOffline(payload) {
   q.push(payload);
   localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
   updateQueueUI();
+  playBeep('ok');
   const match = currentRoster.find(r => r.student_id === payload.student_id);
   showScanBox(
     'QUEUED OFFLINE',
     `${payload.student_id} (${match ? match.full_name : 'Unregistered'})`,
-    'Saved locally. Will auto-sync when online.'
+    'Saved locally. Will auto-sync in 50-record batches when online.',
+    'warn'
   );
 }
 
+// DF-02 & DF-03: Chronological sorting + 50-record batch chunking
 async function syncOfflineQueue() {
   const q = getOfflineQueue();
   if (!q.length || !navigator.onLine) return;
 
+  // Sort chronologically by scanned_at so Check-In is always processed before Check-Out
+  const sorted = [...q].sort((a, b) => new Date(a.scanned_at) - new Date(b.scanned_at));
   const remaining = [];
-  for (const item of q) {
-    try {
-      const res = await fetch('/api/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(item)
-      });
-      if (!res.ok) remaining.push(item);
-    } catch {
-      remaining.push(item);
+
+  for (let i = 0; i < sorted.length; i += CHUNK_SIZE) {
+    const batch = sorted.slice(i, i + CHUNK_SIZE);
+    for (const item of batch) {
+      try {
+        const res = await fetch('/api/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(item)
+        });
+        if (!res.ok) remaining.push(item);
+      } catch {
+        remaining.push(item);
+      }
     }
   }
+
   localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
   updateQueueUI();
   loadLogs();
 }
 
-function showScanBox(title, subtitle, status) {
+function showScanBox(title, subtitle, status, tone = 'ok') {
   const box = document.getElementById('scan-result');
+  box.className = tone === 'warn' ? 'result-box warn' : 'result-box';
   box.classList.remove('hidden');
   box.innerHTML = `<strong>${title}</strong><br/>${subtitle}<br/>Status: <b>${status}</b>`;
 }
@@ -447,7 +713,7 @@ function stopScanner() {
   }
 }
 
-// --- FR-05 / DF-05: TWO-TIER STACKED LCO .XLSX CLEARANCE REPORT ---
+// --- SINGLE-SHEET TWO-TIER LCO .XLSX EXPORT WITH UTC+8 TIMESTAMPS (FR-05 / DF-05) ---
 function exportLCOExcel() {
   const eventId = document.getElementById('event-select').value;
   const evt = allEvents.find(e => e.event_id === eventId);
@@ -464,6 +730,8 @@ function exportLCOExcel() {
     return {
       student_id: l.student_id,
       full_name: rosterMap[l.student_id] || 'Unregistered Student',
+      time_in: formatManilaTime(l.check_in_time),
+      time_out: l.check_out_time ? formatManilaTime(l.check_out_time) : 'No Check-Out',
       minutes: mins,
       isCleared
     };
@@ -472,22 +740,22 @@ function exportLCOExcel() {
   const cleared = enriched.filter(s => s.isCleared);
   const notCleared = enriched.filter(s => !s.isCleared);
 
-  // DF-05 4-column stacked clearance format: NO, ID NUMBER, FULL NAME, TOTAL MINUTES
   const sheetRows = [
-    [`${evt.event_name.toUpperCase()} — LCO CLEARANCE REPORT (Required: ${reqMins} mins)`],
+    [`${evt.event_name.toUpperCase()} — LCO CLEARANCE REPORT (Asia/Manila UTC+8)`],
+    [`Required Duration: ${reqMins} mins | Total Registered: ${currentRoster.length} | Cleared: ${cleared.length} | Not Cleared: ${notCleared.length}`],
     [],
     ['TIER 1: CLEARED STUDENTS'],
-    ['NO', 'ID NUMBER', 'FULL NAME', 'TOTAL MINUTES'],
-    ...cleared.map((s, idx) => [idx + 1, s.student_id, s.full_name, s.minutes]),
+    ['NO', 'ID NUMBER', 'FULL NAME', 'TIME IN (UTC+8)', 'TIME OUT (UTC+8)', 'TOTAL MINUTES'],
+    ...cleared.map((s, idx) => [idx + 1, s.student_id, s.full_name, s.time_in, s.time_out, s.minutes]),
     [],
-    ['TIER 2: NOT CLEARED / INCOMPLETE'],
-    ['NO', 'ID NUMBER', 'FULL NAME', 'TOTAL MINUTES'],
-    ...notCleared.map((s, idx) => [idx + 1, s.student_id, s.full_name, s.minutes])
+    ['TIER 2: PENDING / NOT CLEARED'],
+    ['NO', 'ID NUMBER', 'FULL NAME', 'TIME IN (UTC+8)', 'TIME OUT (UTC+8)', 'TOTAL MINUTES'],
+    ...notCleared.map((s, idx) => [idx + 1, s.student_id, s.full_name, s.time_in, s.time_out, s.minutes])
   ];
 
   const ws = XLSX.utils.aoa_to_sheet(sheetRows);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Clearance Report');
+  XLSX.utils.book_append_sheet(wb, ws, 'LCO Clearance');
   XLSX.writeFile(wb, `LCO_Clearance_${evt.event_id}.xlsx`);
 }
 

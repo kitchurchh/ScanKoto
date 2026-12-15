@@ -3,29 +3,63 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SCANKOTO — Offline-First Event Attendance PWA</title>
+  <title>SCANKOTO Console</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
 </head>
 <body>
 
-  <!-- OFFICER LOGIN SCREEN -->
+  <!-- SCR-01: SIGN IN / CREATE ACCOUNT SCREEN -->
   <div id="login-screen" class="login-wrapper">
     <div class="login-card">
-      <span class="badge-mono">OPERATOR ACCESS TERMINAL</span>
-      <h2>SCANKOTO Console</h2>
-      <p class="subtext">Offline-First Event Attendance & Clearance Suite</p>
-      <form onsubmit="handleOfficerLogin(event)">
-        <label>Officer Email</label>
+      <span class="corner tl"></span>
+      <span class="corner tr"></span>
+      <span class="corner bl"></span>
+      <span class="corner br"></span>
+
+      <div class="logo-box">
+        <svg width="34" height="34" viewBox="0 0 36 36" fill="none">
+          <path d="M5 11V7C5 5.89543 5.89543 5 7 5H11" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M25 5H29C30.1046 5 31 5.89543 31 7V11" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M31 25V29C31 30.1046 30.1046 31 29 31H25" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M11 31H7C5.89543 31 5 30.1046 5 29V25" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+          <rect x="11" y="9" width="14" height="18" rx="2" stroke="#0f172a" stroke-width="1.8"/>
+          <circle cx="18" cy="14.5" r="2.2" fill="#0f172a"/>
+          <path d="M14.5 21C14.5 19.3431 16.067 18 18 18C19.933 18 21.5 19.3431 21.5 21" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round"/>
+          <line x1="7" y1="18" x2="29" y2="18" stroke="#10b981" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+      </div>
+
+      <span id="auth-badge" class="badge-mono">OPERATOR ACCESS TERMINAL</span>
+      <h2 id="auth-heading">SCANKOTO Console</h2>
+      <p id="auth-subtext" class="subtext">Authenticate to manage attendance sessions</p>
+
+      <div class="auth-tabs">
+        <button type="button" id="tab-signin" class="auth-tab active" onclick="setAuthMode('signin')">Sign In</button>
+        <button type="button" id="tab-signup" class="auth-tab" onclick="setAuthMode('signup')">Create Account</button>
+      </div>
+
+      <form onsubmit="handleAuthSubmit(event)">
+        <label>Email</label>
         <input type="email" id="login-email" placeholder="officer@csu.edu.ph" required />
 
-        <label>Password / Access Key</label>
-        <input type="password" id="login-password" placeholder="••••••••" required />
+        <div class="label-row">
+          <label>Password</label>
+          <span id="min-chars-hint" class="mono-hint hidden">MIN 8 CHARS</span>
+        </div>
+        <input type="password" id="login-password" placeholder="••••••••" minlength="8" required />
 
-        <button type="submit" class="btn-dark full-btn">Authenticate & Enter</button>
+        <div id="confirm-pass-group" class="hidden">
+          <label>Confirm Password</label>
+          <input type="password" id="login-confirm-password" placeholder="••••••••" />
+        </div>
+
+        <button type="submit" id="auth-submit-btn" class="btn-continue">Continue</button>
       </form>
-      <p id="login-error" class="error-text hidden"></p>
+
+      <p id="login-msg" class="auth-msg hidden"></p>
+
       <div class="portal-switch">
         <button type="button" onclick="openPublicPortal()" class="link-btn">
           Student Self-Lookup Portal →
@@ -34,31 +68,66 @@
     </div>
   </div>
 
-  <!-- FR-06: PRIVACY-SCOPED STUDENT LOOKUP PORTAL -->
-  <div id="public-portal-screen" class="login-wrapper hidden">
+  <!-- STEP 2 OF 2: TOTP 2FA ENROLLMENT -->
+  <div id="totp-screen" class="login-wrapper hidden">
     <div class="login-card">
-      <span class="badge-mono">RA 10173 PRIVACY-SCOPED LOOKUP</span>
-      <h2>Student Attendance Portal</h2>
-      <p class="subtext">Verify your personal check-in/out status and rendered minutes</p>
-      <form onsubmit="lookupStudentStatus(event)">
-        <label>Select Event</label>
-        <select id="portal-event-select" required></select>
+      <span class="corner tl"></span>
+      <span class="corner tr"></span>
+      <span class="corner bl"></span>
+      <span class="corner br"></span>
 
-        <label>Student ID (2XX-XXXXXX)</label>
-        <input type="text" id="portal-student-id" placeholder="e.g. 231-00101" required />
+      <span class="badge-mono">OPERATOR REGISTRATION // STEP 2 OF 2</span>
+      <h2>Setup TOTP 2FA</h2>
+      <p class="subtext">Scan QR code with Google Authenticator or Authy</p>
 
-        <button type="submit" class="btn-dark full-btn">Verify My Record</button>
+      <div id="totp-qr-container" class="qr-enroll-box"></div>
+      <p id="totp-secret-text" class="secret-code"></p>
+
+      <form onsubmit="handleVerifyTOTP(event)">
+        <label>6-Digit Authenticator Code</label>
+        <input type="text" id="totp-code" maxlength="6" placeholder="000000" required />
+        <button type="submit" class="btn-continue">Verify & Complete Setup</button>
       </form>
-      <div id="portal-result" class="result-box hidden"></div>
+
+      <p id="totp-msg" class="auth-msg hidden"></p>
       <div class="portal-switch">
-        <button type="button" onclick="backToLogin()" class="link-btn">
-          ← Back to Officer Login
+        <button type="button" onclick="skipTOTPToConsole()" class="link-btn">
+          Continue to Console →
         </button>
       </div>
     </div>
   </div>
 
-  <!-- MAIN CONSOLE -->
+  <!-- SCR-07: PRIVACY-SCOPED STUDENT LOOKUP PORTAL (RA 10173) -->
+  <div id="public-portal-screen" class="login-wrapper hidden">
+    <div class="login-card">
+      <span class="corner tl"></span>
+      <span class="corner tr"></span>
+      <span class="corner bl"></span>
+      <span class="corner br"></span>
+
+      <span class="badge-mono">RA 10173 PRIVACY-SCOPED LOOKUP</span>
+      <h2>Student Lookup</h2>
+      <p class="subtext">Verify your check-in/out timestamps and clearance status</p>
+      <form onsubmit="lookupStudentStatus(event)">
+        <label>Select Event</label>
+        <select id="portal-event-select" required></select>
+
+        <label>Student ID (2XX-XXXXX or 2XX-XXXXXX)</label>
+        <input type="text" id="portal-student-id" placeholder="e.g. 231-001012" required />
+
+        <button type="submit" class="btn-continue">Verify My Record</button>
+      </form>
+      <div id="portal-result" class="result-box hidden"></div>
+      <div class="portal-switch">
+        <button type="button" onclick="backToLogin()" class="link-btn">
+          ← Back to SCANKOTO Console
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN CONSOLE APPLICATION -->
   <div id="main-app" class="hidden">
     <header class="topbar">
       <div>
@@ -67,6 +136,7 @@
       </div>
       <nav>
         <button onclick="switchTab('dashboard')" class="active" id="btn-dashboard">Dashboard</button>
+        <button onclick="switchTab('events')" id="btn-events">Manage Events</button>
         <button onclick="switchTab('create')" id="btn-create">+ Create Event</button>
         <button onclick="switchTab('scanner')" id="btn-scanner">QR Scanner</button>
         <button onclick="handleOfficerLogout()" class="btn-logout">Sign Out</button>
@@ -74,7 +144,7 @@
     </header>
 
     <main class="container">
-      <!-- FR-04 & FR-05: DASHBOARD -->
+      <!-- SCR-02: EXECUTIVE DASHBOARD -->
       <section id="tab-dashboard" class="card">
         <div class="row-between">
           <div>
@@ -83,14 +153,15 @@
           </div>
           <div class="controls">
             <select id="event-select" onchange="onEventChange()"></select>
+            <button onclick="copyStudentPortalLink()" class="btn-gray">Copy Portal Link</button>
             <button onclick="toggleEventLock()" id="btn-lock" class="btn-gray">Lock Event</button>
             <button onclick="exportLCOExcel()" class="btn-dark">Export LCO XLSX</button>
           </div>
         </div>
 
-        <div class="stats-grid">
+        <div class="stats-grid-4">
           <div class="stat-box">
-            <span>Total Scanned</span>
+            <span>Registered / Scanned</span>
             <strong id="stat-total">0 / 0</strong>
           </div>
           <div class="stat-box">
@@ -101,6 +172,21 @@
             <span>Cleared / Valid</span>
             <strong id="stat-cleared">0</strong>
           </div>
+          <div class="stat-box">
+            <span>Anomalies</span>
+            <strong id="stat-anomalies">0</strong>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <input type="text" id="search-filter" oninput="renderLogsTable()" placeholder="Filter by Student ID or Full Name..." />
+          <select id="status-filter" onchange="renderLogsTable()">
+            <option value="ALL">All Statuses</option>
+            <option value="Checked-In">Checked-In</option>
+            <option value="Completed / Valid">Cleared / Valid</option>
+            <option value="Incomplete">Incomplete</option>
+            <option value="Anomaly">Anomalies</option>
+          </select>
         </div>
 
         <div class="table-wrap">
@@ -111,9 +197,9 @@
                 <th>Full Name</th>
                 <th>Time In</th>
                 <th>Time Out</th>
-                <th>Mins</th>
+                <th>Duration</th>
                 <th>Status</th>
-                <th>Override</th>
+                <th>Audit</th>
               </tr>
             </thead>
             <tbody id="logs-table"></tbody>
@@ -121,10 +207,29 @@
         </div>
       </section>
 
-      <!-- CREATE EVENT -->
+      <!-- SCR-04 & SCR-05: MANAGE & ARCHIVED EVENTS -->
+      <section id="tab-events" class="card hidden">
+        <h2>Event Lifecycle & Archiving</h2>
+        <p class="subtext">Manage active attendance sessions and locked/archived events</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Event Title</th>
+                <th>Min Duration</th>
+                <th>State</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="events-manage-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SCR-03: CREATE EVENT -->
       <section id="tab-create" class="card hidden">
         <h2>Initialize Event Session</h2>
-        <p class="subtext">Configure minimum required duration and pre-cache student CSV roster</p>
+        <p class="subtext">Configure minimum required duration and pre-cache segregated student CSV roster</p>
         <form onsubmit="handleCreateEvent(event)">
           <label>Event Title</label>
           <input type="text" id="event-name" placeholder="e.g. CSC 106 General Assembly" required />
@@ -132,22 +237,24 @@
           <label>Minimum Required Duration (Minutes)</label>
           <input type="number" id="min-mins" value="60" min="0" required />
 
-          <label>Student Masterlist (.csv)</label>
+          <label>Student Masterlist (.csv — student_id, full_name, program, year_level)</label>
           <input type="file" id="csv-file" accept=".csv" required />
 
-          <button type="submit" class="btn-dark full-btn">Save Event & Pre-Cache Roster</button>
+          <button type="submit" class="btn-continue">Save Event & Pre-Cache Roster</button>
         </form>
       </section>
 
-      <!-- FR-01 / FR-02 / FR-03: OFFLINE-FIRST QR SCANNER -->
+      <!-- SCR-06: FIELD QR SCANNER -->
       <section id="tab-scanner" class="card hidden center">
         <span class="badge-mono">OPTICAL & OFFLINE FIELD TERMINAL</span>
         <h2 id="scanner-event-label">Field QR Scanner</h2>
 
-        <!-- Offline Queue Diagnostics Banner (HLD Finding F6) -->
         <div id="sync-banner" class="sync-bar">
           <span id="queue-count">Offline Queue: 0 pending scans</span>
-          <button type="button" onclick="syncOfflineQueue()" class="btn-xs">Sync Now</button>
+          <div style="display:flex; gap:6px;">
+            <button type="button" onclick="downloadOfflineData()" class="btn-xs">Download Offline Data</button>
+            <button type="button" onclick="syncOfflineQueue()" class="btn-xs">Sync Now</button>
+          </div>
         </div>
 
         <div id="reader"></div>
@@ -156,10 +263,9 @@
           <button onclick="stopScanner()" class="btn-gray">Stop Camera</button>
         </div>
 
-        <!-- FR-01: Manual 2XX-XXXXXX Fallback with Fuzzy Suggestion -->
         <form onsubmit="handleManualInput(event)" class="manual-box">
           <input type="text" id="manual-id" oninput="checkFuzzyMatch(this.value)"
-            placeholder="Manual ID (e.g. 231-00101)" required />
+            placeholder="Manual ID (e.g. 231-001012)" required />
           <button type="submit" class="btn-dark">Log ID</button>
         </form>
         <div id="fuzzy-suggestion" class="fuzzy-box hidden"></div>

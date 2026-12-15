@@ -14,7 +14,54 @@ const supabase = createClient(
   process.env.SUPABASE_ANON_KEY
 );
 
-// 1. Get all events
+// --- AUTH: SIGN IN, CREATE ACCOUNT & TOTP 2FA ---
+app.post('/api/auth/signin', async (req, res) => {
+  const { email, password } = req.body;
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ user: data.user, session: data.session });
+});
+
+app.post('/api/auth/signup', async (req, res) => {
+  const { email, password } = req.body;
+  const { data, error } = await supabase.auth.signUp({ email, password });
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ user: data.user, session: data.session });
+});
+
+app.post('/api/auth/mfa/enroll', async (req, res) => {
+  const { access_token, refresh_token } = req.body;
+  if (!access_token) return res.status(400).json({ error: 'Missing session token' });
+
+  const userClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
+  await userClient.auth.setSession({ access_token, refresh_token });
+
+  const { data, error } = await userClient.auth.mfa.enroll({
+    factorType: 'totp',
+    friendlyName: 'SCANKOTO Authenticator'
+  });
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ factorId: data.id, qr_code: data.totp.qr_code, secret: data.totp.secret });
+});
+
+app.post('/api/auth/mfa/verify', async (req, res) => {
+  const { access_token, refresh_token, factorId, code } = req.body;
+  const userClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
+  await userClient.auth.setSession({ access_token, refresh_token });
+
+  const { data: challenge, error: challErr } = await userClient.auth.mfa.challenge({ factorId });
+  if (challErr) return res.status(400).json({ error: challErr.message });
+
+  const { data, error } = await userClient.auth.mfa.verify({
+    factorId,
+    challengeId: challenge.id,
+    code
+  });
+  if (error) return res.status(400).json({ error: error.message });
+  res.json({ success: true, data });
+});
+
+// --- EVENTS & ROSTER ---
 app.get('/api/events', async (req, res) => {
   const { data, error } = await supabase
     .from('events')
@@ -24,7 +71,6 @@ app.get('/api/events', async (req, res) => {
   res.json(data);
 });
 
-// 2. Get roster for an event (for fuzzy search & export full names)
 app.get('/api/roster/:event_id', async (req, res) => {
   const { data, error } = await supabase
     .from('event_roster')
@@ -34,10 +80,8 @@ app.get('/api/roster/:event_id', async (req, res) => {
   res.json(data);
 });
 
-// 3. Create event + upload CSV roster
 app.post('/api/events', async (req, res) => {
   const { event_id, event_name, min_duration_minutes, roster } = req.body;
-
   const { error: eventErr } = await supabase
     .from('events')
     .insert([{ event_id, event_name, min_duration_minutes, is_locked: false }]);
@@ -48,11 +92,9 @@ app.post('/api/events', async (req, res) => {
     const { error: rosterErr } = await supabase.from('event_roster').insert(rows);
     if (rosterErr) return res.status(400).json({ error: rosterErr.message });
   }
-
   res.json({ success: true, event_id });
 });
 
-// 4. FR-04: Toggle Event Lock / Archive (BR-01)
 app.patch('/api/events/:event_id/lock', async (req, res) => {
   const { is_locked } = req.body;
   const { error } = await supabase
@@ -63,7 +105,7 @@ app.patch('/api/events/:event_id/lock', async (req, res) => {
   res.json({ success: true, is_locked });
 });
 
-// 5. FR-01 / FR-03 / FR-04: Scan Processing (supports offline queued timestamps)
+// --- SCANNING, ANOMALY LOGGING & OVERNIGHT PAIRING GUARD ---
 app.post('/api/scan', async (req, res) => {
   const { event_id, student_id, scanned_at } = req.body;
   const scanTime = scanned_at ? new Date(scanned_at) : new Date();
@@ -78,13 +120,24 @@ app.post('/api/scan', async (req, res) => {
   if (event.is_locked) {
     return res.status(403).json({
       action: 'LOCKED',
+      tone: 'warn',
       student_id,
       studentName: student ? student.full_name : 'Unknown',
       status: 'Event Locked / Archived'
     });
   }
 
-  const studentName = student ? student.full_name : 'Unknown Student (Anomaly)';
+  // Log unregistered student to anomalies table (without halting queue)
+  if (!student) {
+    await supabase.from('anomalies').insert([{
+      event_id,
+      student_id,
+      scanned_at: scanTime.toISOString(),
+      reason: 'Not on Event Masterlist'
+    }]);
+  }
+
+  const studentName = student ? student.full_name : 'Unregistered Student (Anomaly)';
 
   // First Scan -> CHECK-IN
   if (!existing) {
@@ -93,12 +146,14 @@ app.post('/api/scan', async (req, res) => {
       event_id,
       student_id,
       check_in_time: scanTime.toISOString(),
+      duration_minutes: 0,
       status
     }]);
     if (error) return res.status(400).json({ error: error.message });
 
     return res.json({
       action: 'CHECK-IN',
+      tone: student ? 'ok' : 'warn',
       student_id,
       studentName,
       status,
@@ -106,16 +161,23 @@ app.post('/api/scan', async (req, res) => {
     });
   }
 
-  // Second Scan -> CHECK-OUT (with same-day pairing guard)
+  // Second Scan -> CHECK-OUT (with same-day calendar pairing & overnight voiding)
   if (!existing.check_out_time) {
     const checkIn = new Date(existing.check_in_time);
     const sameDay = checkIn.toDateString() === scanTime.toDateString();
+
     if (!sameDay) {
+      await supabase
+        .from('attendance_logs')
+        .update({ status: 'Incomplete / No Check-Out (Overnight Void)' })
+        .eq('record_id', existing.record_id);
+
       return res.json({
-        action: 'DATE-MISMATCH',
+        action: 'VOIDED (OVERNIGHT)',
+        tone: 'warn',
         student_id,
         studentName,
-        status: 'Same-Day Pairing Guard Triggered'
+        status: 'Unclosed prior-day check-in voided'
       });
     }
 
@@ -130,12 +192,13 @@ app.post('/api/scan', async (req, res) => {
 
     const { error } = await supabase
       .from('attendance_logs')
-      .update({ check_out_time: scanTime.toISOString(), status })
+      .update({ check_out_time: scanTime.toISOString(), duration_minutes: mins, status })
       .eq('record_id', existing.record_id);
     if (error) return res.status(400).json({ error: error.message });
 
     return res.json({
       action: 'CHECK-OUT',
+      tone: isValid && student ? 'ok' : 'warn',
       student_id,
       studentName,
       status,
@@ -146,14 +209,14 @@ app.post('/api/scan', async (req, res) => {
   }
 
   return res.json({
-    action: 'COMPLETED',
+    action: 'ALREADY COMPLETED',
+    tone: 'ok',
     student_id,
     studentName,
     status: existing.status
   });
 });
 
-// 6. FR-04: Officer Audit Override (BR-06)
 app.patch('/api/logs/:record_id/override', async (req, res) => {
   const { status, override_reason } = req.body;
   const { error } = await supabase
@@ -164,13 +227,22 @@ app.patch('/api/logs/:record_id/override', async (req, res) => {
   res.json({ success: true });
 });
 
-// 7. Get attendance logs
 app.get('/api/logs/:event_id', async (req, res) => {
   const { data, error } = await supabase
     .from('attendance_logs')
     .select('*')
     .eq('event_id', req.params.event_id)
     .order('check_in_time', { ascending: false });
+  if (error) return res.status(400).json({ error: error.message });
+  res.json(data);
+});
+
+app.get('/api/anomalies/:event_id', async (req, res) => {
+  const { data, error } = await supabase
+    .from('anomalies')
+    .select('*')
+    .eq('event_id', req.params.event_id)
+    .order('scanned_at', { ascending: false });
   if (error) return res.status(400).json({ error: error.message });
   res.json(data);
 });

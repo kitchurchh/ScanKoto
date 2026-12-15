@@ -1,52 +1,198 @@
 * {
   box-sizing: border-box;
-  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
 
 body {
   margin: 0;
-  background: #f8fafc;
+  background: #f4f6f9;
   color: #0f172a;
 }
 
 .hidden { display: none !important; }
 
-/* LOGIN & PORTAL */
+/* LOGIN & REGISTRATION CARD */
 .login-wrapper {
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 1rem;
-  background: #f1f5f9;
+  padding: 1.5rem;
+  background: #f4f6f9;
 }
 
 .login-card {
+  position: relative;
   width: 100%;
-  max-width: 420px;
+  max-width: 440px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 22px;
-  padding: 2rem;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+  border-radius: 26px;
+  padding: 2.5rem 2.25rem 2rem;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.04);
   text-align: center;
 }
 
-.login-card h2 { margin: 0.35rem 0 0.25rem; font-size: 1.45rem; }
-.login-card form { text-align: left; }
+.corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: #cbd5e1;
+  border-style: solid;
+  pointer-events: none;
+}
+.corner.tl { top: 16px; left: 16px; border-width: 1.5px 0 0 1.5px; }
+.corner.tr { top: 16px; right: 16px; border-width: 1.5px 1.5px 0 0; }
+.corner.bl { bottom: 16px; left: 16px; border-width: 0 0 1.5px 1.5px; }
+.corner.br { bottom: 16px; right: 16px; border-width: 0 1.5px 1.5px 0; }
 
-.badge-mono {
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #64748b;
-  text-transform: uppercase;
+.logo-box {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 1.25rem;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
 }
 
-.subtext { font-size: 0.82rem; color: #64748b; margin: 0 0 1.25rem; }
+.badge-mono {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #64748b;
+  text-transform: uppercase;
+  margin-bottom: 0.4rem;
+}
+
+.login-card h2 {
+  margin: 0 0 0.35rem;
+  font-size: 1.65rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #090d16;
+}
+
+.subtext {
+  font-size: 0.85rem;
+  color: #64748b;
+  margin: 0 0 1.5rem;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 1.25rem;
+}
+
+.auth-tab {
+  background: transparent;
+  border: none;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+
+.auth-tab.active {
+  background: #ffffff;
+  color: #090d16;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.login-card form { text-align: left; }
+
+.label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 14px 0 6px;
+}
+.label-row label { margin: 0; }
+
+.mono-hint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+label {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #334155;
+  margin: 14px 0 6px;
+}
+
+input, select {
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  font-size: 0.9rem;
+  background: #f8fafc;
+  color: #0f172a;
+  outline: none;
+}
+
+input:focus, select:focus {
+  border-color: #94a3b8;
+  background: #ffffff;
+}
+
+.btn-continue {
+  width: 100%;
+  margin-top: 1.75rem;
+  padding: 13px 16px;
+  background: #0b1120;
+  color: #ffffff;
+  border: none;
+  border-radius: 14px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-continue:hover { background: #1e293b; }
+
+.auth-msg { margin-top: 0.9rem; font-size: 0.82rem; font-weight: 600; color: #e11d48; }
+.auth-msg.success { color: #059669; }
+
+.qr-enroll-box {
+  width: 180px;
+  height: 180px;
+  margin: 0.5rem auto;
+  padding: 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qr-enroll-box img { width: 100%; height: 100%; }
+
+.secret-code {
+  font-family: monospace;
+  font-size: 0.72rem;
+  color: #64748b;
+  word-break: break-all;
+  margin-bottom: 0.75rem;
+}
 
 .portal-switch {
-  margin-top: 1.25rem;
+  margin-top: 1.5rem;
   padding-top: 1rem;
   border-top: 1px solid #f1f5f9;
 }
@@ -54,18 +200,16 @@ body {
 .link-btn {
   background: none;
   border: none;
-  color: #0f172a;
+  color: #475569;
   font-size: 0.8rem;
   font-weight: 600;
-  text-decoration: underline;
   cursor: pointer;
 }
+.link-btn:hover { color: #0f172a; text-decoration: underline; }
 
-.error-text { color: #e11d48; font-size: 0.8rem; margin-top: 0.75rem; font-weight: 600; }
-
-/* TOPBAR */
+/* MAIN CONSOLE */
 .topbar {
-  background: #0f172a;
+  background: #0b1120;
   color: white;
   padding: 1rem 2rem;
   display: flex;
@@ -75,13 +219,12 @@ body {
   gap: 10px;
 }
 
-.topbar h1 { margin: 0; font-size: 1.2rem; }
+.topbar h1 { margin: 0; font-size: 1.15rem; }
 .net-online { font-size: 0.68rem; background: #10b981; color: #064e3b; padding: 3px 8px; border-radius: 6px; margin-left: 8px; }
 .net-offline { font-size: 0.68rem; background: #f59e0b; color: #451a03; padding: 3px 8px; border-radius: 6px; margin-left: 8px; }
-
 .officer-tag { display: block; font-size: 0.72rem; color: #94a3b8; margin-top: 2px; }
-.topbar nav { display: flex; flex-wrap: wrap; gap: 6px; }
 
+.topbar nav { display: flex; flex-wrap: wrap; gap: 6px; }
 .topbar nav button {
   background: transparent;
   border: 1px solid #334155;
@@ -91,19 +234,16 @@ body {
   cursor: pointer;
   font-size: 0.82rem;
 }
-
 .topbar nav button.active { background: #ffffff; color: #0f172a; font-weight: bold; }
 .topbar nav button.btn-logout { border-color: #be123c; color: #fda4af; }
 
-/* CONTAINER & CARDS */
-.container { max-width: 980px; margin: 2rem auto; padding: 0 1rem; }
-
+.container { max-width: 1060px; margin: 2rem auto; padding: 0 1rem; }
 .card {
   background: white;
   border: 1px solid #e2e8f0;
-  border-radius: 18px;
+  border-radius: 20px;
   padding: 1.5rem;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.03);
+  box-shadow: 0 2px 10px rgba(0,0,0,0.03);
 }
 
 .row-between {
@@ -114,59 +254,54 @@ body {
   gap: 10px;
   margin-bottom: 1rem;
 }
-
 .row-between h2 { margin: 0 0 4px; }
 
-.stats-grid {
+.stats-grid-4 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  margin-bottom: 1.25rem;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 1rem;
+}
+@media (max-width: 680px) {
+  .stats-grid-4 { grid-template-columns: repeat(2, 1fr); }
 }
 
 .stat-box {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 12px;
-  padding: 0.9rem 1rem;
+  padding: 0.85rem 1rem;
 }
+.stat-box span { display: block; font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700; }
+.stat-box strong { font-size: 1.35rem; color: #0f172a; }
 
-.stat-box span { display: block; font-size: 0.72rem; text-transform: uppercase; color: #64748b; font-weight: 700; }
-.stat-box strong { font-size: 1.45rem; color: #0f172a; }
-
-label { display: block; font-size: 0.82rem; font-weight: 600; margin: 12px 0 4px; }
-
-input, select {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 10px;
-  font-size: 0.9rem;
-  background: #f8fafc;
+.filter-bar {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 8px;
+  margin-bottom: 1rem;
 }
 
 .controls { display: flex; gap: 8px; flex-wrap: wrap; }
-
 button { padding: 10px 16px; border: none; border-radius: 10px; font-weight: 600; cursor: pointer; }
-.btn-dark { background: #0f172a; color: white; margin-top: 12px; }
+.btn-dark { background: #0b1120; color: white; }
 .btn-green { background: #10b981; color: white; }
 .btn-gray { background: #e2e8f0; color: #1e293b; }
-.btn-xs { padding: 4px 10px; font-size: 0.75rem; background: #0f172a; color: white; border-radius: 6px; }
-.full-btn { width: 100%; }
-
-.controls button { margin-top: 0; white-space: nowrap; }
+.btn-xs { padding: 5px 10px; font-size: 0.75rem; background: #0b1120; color: white; border-radius: 6px; white-space: nowrap; }
+.controls button { white-space: nowrap; }
 
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 th, td { text-align: left; padding: 10px; border-bottom: 1px solid #e2e8f0; }
 th { background: #f1f5f9; font-size: 0.72rem; text-transform: uppercase; color: #475569; }
 
-.center { text-align: center; max-width: 500px; margin: 0 auto; }
-
+.center { text-align: center; max-width: 520px; margin: 0 auto; }
 .sync-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   background: #f1f5f9;
   border: 1px solid #cbd5e1;
   padding: 8px 12px;
@@ -175,11 +310,25 @@ th { background: #f1f5f9; font-size: 0.72rem; text-transform: uppercase; color: 
   margin-top: 0.75rem;
 }
 
-#reader { width: 100%; min-height: 240px; margin: 1rem 0; border-radius: 14px; overflow: hidden; background: #020617; }
-.btn-group { display: flex; gap: 10px; justify-content: center; }
+/* DF-04 iOS Safari Explicit Aspect/Height Camera Container */
+#reader {
+  width: 100%;
+  min-height: 280px;
+  aspect-ratio: 4 / 3;
+  margin: 1rem 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #020617;
+}
+#reader video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+}
 
+.btn-group { display: flex; gap: 10px; justify-content: center; }
 .manual-box { display: flex; gap: 8px; margin-top: 1rem; }
-.manual-box .btn-dark { margin-top: 0; white-space: nowrap; }
+.manual-box .btn-dark { white-space: nowrap; }
 
 .fuzzy-box {
   margin-top: 6px;
@@ -191,7 +340,6 @@ th { background: #f1f5f9; font-size: 0.72rem; text-transform: uppercase; color: 
   color: #92400e;
   text-align: left;
 }
-
 .result-box {
   margin-top: 1rem;
   padding: 1rem;
@@ -201,4 +349,9 @@ th { background: #f1f5f9; font-size: 0.72rem; text-transform: uppercase; color: 
   color: #065f46;
   font-size: 0.88rem;
   text-align: left;
+}
+.result-box.warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
 }
