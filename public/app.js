@@ -235,13 +235,11 @@ async function startTOTPEnrollment() {
     if (res.ok && data.qr_code) {
       enrolledFactorId = data.factorId;
       const qrBox = document.getElementById('totp-qr-container');
-      const rawQr = data.qr_code.trim();
-      if (rawQr.startsWith('<svg')) {
-        qrBox.innerHTML = rawQr;
-      } else if (rawQr.startsWith('data:image/svg+xml;utf8,')) {
-        qrBox.innerHTML = decodeURIComponent(rawQr.replace('data:image/svg+xml;utf8,', ''));
+      const svgMatch = data.qr_code.match(/<svg[\s\S]*<\/svg>/i);
+      if (svgMatch) {
+        qrBox.innerHTML = svgMatch[0];
       } else {
-        qrBox.innerHTML = `<img src="${rawQr}" alt="TOTP QR" />`;
+        qrBox.innerHTML = `<img src="${data.qr_code}" alt="TOTP QR" />`;
       }
       document.getElementById('totp-secret-text').textContent = `Manual Secret: ${data.secret}`;
     } else {
